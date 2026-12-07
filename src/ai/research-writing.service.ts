@@ -6,10 +6,22 @@ import type { AgentMessage, AgentResult, ExecutionPlan } from './document-agent.
 import type { DocumentAgentDto } from './document-agent.dto.js';
 import type { WorkerOutput } from './agent-runtime.types.js';
 import type { WritingSkillSnapshot } from './writing-skills.types.js';
-import { RESEARCH_PROMPTS, RESEARCH_PROMPT_VERSION } from './research-prompts.js';
+import type { RecoveryDecision } from './evidence-verification.service.js';
+import { RESEARCH_PROMPTS, RESEARCH_PROMPT_VERSION, RESEARCH_RECOVERY_COVERAGE, RESEARCH_RECOVERY_PROMPT_VERSION } from './research-prompts.js';
 import { contentHash, validateBrief, validateResearchReview, type ResearchBrief, type ResearchReview } from './research-writing.js';
 
 export type ResearchTurn = (messages: AgentMessage[], options: any) => Promise<AgentMessage>;
+interface RecoveryFeedback {
+  eligibleQuestionIds: string[];
+  previous?: Pick<ResearchReview, 'candidate_version' | 'items' | 'recovery'>;
+  actionTaken?: RecoveryDecision['action'];
+}
+
+export function researchChapterCount(request: DocumentAgentDto, skill: WritingSkillSnapshot, brief: ResearchBrief, candidate?: AgentResult) {
+  const desired = Number((skill.inputs.length ?? '').match(/\d+/u)?.[0] ?? 0);
+  return !request.editor_snapshot.selection.text && (!candidate || ['document', 'edits'].includes(candidate.kind)) &&
+    (desired >= 4000 || brief.sections.length >= 4) ? brief.sections.length : 0;
+}
 const artifactSchema = z.object({ title: z.string().min(1).max(500).optional(), markdown: z.string().min(1),
   citation_ids: z.array(z.string()).max(200) }).strict();
 const json = (purpose: string, prompt: string, data: unknown): AgentMessage[] => [
@@ -34,14 +46,20 @@ export class ResearchWritingService {
     return validateBrief(parseModelJson(response.content ?? ''));
   }
   async review(brief: ResearchBrief, candidate: WorkerOutput, dependencies: Record<string, WorkerOutput>, version: number,
-    canResearch: boolean, turn: ResearchTurn): Promise<ResearchReview> {
+    canResearch: boolean, turn: ResearchTurn, feedback?: RecoveryFeedback): Promise<ResearchReview> {
     try {
-      const response = await turn(json('research_coverage', RESEARCH_PROMPTS.coverage, {
+      const response = await turn(json('research_coverage', feedback ? RESEARCH_RECOVERY_COVERAGE : RESEARCH_PROMPTS.coverage, {
         brief, candidate: candidate.result, candidate_version: version, can_research: canResearch,
         evidence: candidate.evidence.map(([id, content]) => ({ id, content })),
         research_notes: Object.fromEntries(Object.entries(dependencies).map(([id, output]) => [id, output.research_notes ?? output.handoff])),
-      }), this.options('coverage', 'research_coverage', 4000));
-      return validateResearchReview(parseModelJson(response.content ?? ''), brief, candidate.result, version, candidate.citations.map(c => c.id));
+        ...(feedback ? { eligible_question_ids: feedback.eligibleQuestionIds, previous_review: feedback.previous && {
+          candidate_version: feedback.previous.candidate_version, recovery: feedback.previous.recovery, action_taken: feedback.actionTaken,
+          items: feedback.previous.items.filter(item => item.status !== 'covered')
+            .map(({ question_id, status, reason, gap_declared }) => ({ question_id, status, reason, gap_declared })),
+        } } : {}),
+      }), { ...this.options('coverage', 'research_coverage', 4000),
+        ...(feedback ? { prompt_version: RESEARCH_RECOVERY_PROMPT_VERSION } : {}) });
+      return validateResearchReview(parseModelJson(response.content ?? ''), brief, candidate.result, version, candidate.citations.map(c => c.id), Boolean(feedback));
     } catch (error) { this.unavailable(error); }
   }
   async repair(request: DocumentAgentDto, brief: ResearchBrief, candidate: WorkerOutput, report: unknown, turn: ResearchTurn): Promise<AgentResult> {
@@ -62,8 +80,7 @@ export class ResearchWritingService {
     preview?: (evidence: Array<[string, string]>, goal: string) => Array<[string, string]>;
     emit: (event: string, value: Record<string, any>) => void; signal: AbortSignal }): Promise<WorkerOutput> {
     const { request, skill, brief, candidate, turn, load, save, emit, signal } = input;
-    const desired = Number((skill.inputs.length ?? '').match(/\d+/u)?.[0] ?? 0);
-    if (request.editor_snapshot.selection.text || !['document', 'edits'].includes(candidate.result.kind) || desired < 4000 && brief.sections.length < 4) return candidate;
+    if (!researchChapterCount(request, skill, brief, candidate.result)) return candidate;
     const available = new Set(candidate.citations.map(c => c.id));
     const chapters: Array<{ title: string; markdown: string; citation_ids: string[] }> = [];
     for (const section of brief.sections) {

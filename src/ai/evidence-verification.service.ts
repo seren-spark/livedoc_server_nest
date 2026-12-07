@@ -171,6 +171,23 @@ function requiredSegments(input: VerificationInput, candidateParts: CandidatePar
   });
 }
 
+function verificationBatches(input: VerificationInput, batchChars: number) {
+  const all = requiredSegments(input, parts(input.candidate));
+  const batches: Array<typeof all> = [];
+  let batch: typeof all = [], size = 0;
+  for (const segment of all) {
+    if (batch.length && size + segment.text.length > batchChars) { batches.push(batch); batch = []; size = 0; }
+    batch.push(segment); size += segment.text.length;
+  }
+  if (batch.length) batches.push(batch);
+  return batches;
+}
+
+export function verificationRequestEstimate(input: VerificationInput, batchChars: number): number {
+  if (input.candidate.kind === 'plan' || input.candidate.kind === 'clarification') return 0;
+  return verificationBatches(input, batchChars).length;
+}
+
 @Injectable()
 export class EvidenceVerificationService {
   private readonly valid = new Ajv({ strict: false }).compile(schema);
@@ -180,14 +197,7 @@ export class EvidenceVerificationService {
     try {
       if (!Number.isSafeInteger(input.batch_chars) || input.batch_chars < 1 || input.batch_chars > 8000)
         throw new Error('核验批次大小无效');
-      const all = requiredSegments(input, parts(input.candidate));
-      const batches: Array<typeof all> = [];
-      let batch: typeof all = [], size = 0;
-      for (const segment of all) {
-        if (batch.length && size + segment.text.length > input.batch_chars) { batches.push(batch); batch = []; size = 0; }
-        batch.push(segment); size += segment.text.length;
-      }
-      if (batch.length) batches.push(batch);
+      const batches = verificationBatches(input, input.batch_chars);
       if (batches.length <= 1) return this.verifySegments(input, turn);
       const reports: VerificationReport[] = [];
       for (const [index, segments] of batches.entries()) {

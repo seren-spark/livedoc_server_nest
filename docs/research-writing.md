@@ -60,6 +60,23 @@ npm run eval:agent-business:real -- --research --research-baseline --counter eva
 
 ## 启用与回退
 
+### 研究闭环试用
+
+`AGENT_RESEARCH_RECOVERY_V2` 默认关闭。开启后，新建的 Graph v2 研究写作任务保存 `agent-v2-research-2` 策略。关掉开关后，新任务使用原策略，已有任务按创建时的策略和提示词版本恢复。试用复用原 Skill、接口和数据库表。
+
+新版覆盖审查在请求补查时返回 `recovery.question_ids`，并复查上一轮候选中未解决的问题。每个任务最多两次补查，主管在初稿前的补查计入同一限额。第二次必须由草稿覆盖审查触发。每步仍最多搜索三次。同一问题未取得此前未观察到的原始证据时停止追加补查。预算不足时保留最终复验额度。有事实依据且逐项注明缺口的候选可以部分交付，修订后的候选仍需重新通过覆盖和事实核验。
+
+同题对照运行以下命令。两组使用同一个研究写作 Skill；`--research-baseline` 对照的是另一个写作 Skill。
+
+```powershell
+npm run eval:research-writing -- --out evals/results/research-recovery-off
+npm run eval:research-writing -- --research-recovery-v2 --out evals/results/research-recovery-on
+```
+
+报告记录必答问题覆盖、已核验结论数、补查次数、模型请求、Token 和耗时。真实模型对照在两条命令中改用 `eval:research-writing:real`，并为两次执行传入同一个已有的 `--counter`。完成同题对照和人工复核后再启用业务试用。
+
+### Graph 启用
+
 本功能没有新增数据库迁移，但依赖已有 Graph、约束及写作偏好迁移。业务环境先备份，核对既有迁移完成，构建与回归通过、真实验收及人工复核完成后，再设置 AGENT_GRAPH_ENABLED=true、AGENT_GRAPH_VERSION=v2 并重启服务。开发过程中不自动修改业务 .env 或迁移业务库。
 
 回退可关闭新建图任务或停止提供研究写作 Skill，旧运行的策略实现与读取、恢复入口保留。停止或失败任务不暗中续跑，不重置预算。

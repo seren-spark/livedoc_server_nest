@@ -14,7 +14,7 @@ import type { DocumentAgentDto } from "../document-agent.dto.js";
 import type { AgentRunRecord } from "../agent-audit.service.js";
 import { emptyUsage, type AgentUsage } from "../agent-runtime.types.js";
 import { AgentExecutionError } from "../agent-execution.js";
-import { graphFingerprint, V2_POLICY, RESEARCH_POLICY } from './graph-policy.js';
+import { graphFingerprint, V2_POLICY, RESEARCH_POLICY, RESEARCH_RECOVERY_POLICY } from './graph-policy.js';
 import type { WritingSkillSnapshot } from '../writing-skills.types.js';
 
 export const GRAPH_TERMINAL = [
@@ -153,6 +153,10 @@ export class AgentRunRepository {
             : identity.kind === "import"
               ? identity.import_id
               : identity.local_id);
+      const version = this.config.agentGraphVersion;
+      const policy = version !== 'v2' ? undefined : skill?.skill.workflow === 'research_writing'
+        ? this.config.agentResearchRecoveryV2 ? RESEARCH_RECOVERY_POLICY : RESEARCH_POLICY
+        : V2_POLICY;
       const payload = {
         identity,
         document_key: documentKey,
@@ -163,10 +167,9 @@ export class AgentRunRepository {
         output_target: request.output_target,
         feedback: {},
         traces: [],
-        workflow_version: this.config.agentGraphVersion,
-        ...(this.config.agentGraphVersion === 'v2' ? { policy: skill?.skill.workflow === 'research_writing' ? RESEARCH_POLICY : V2_POLICY } : {}),
-        config_fingerprint: graphFingerprint(this.config.configFingerprint, this.config.agentGraphVersion,
-          this.config.agentGraphVersion === 'v2' ? skill?.skill.workflow === 'research_writing' ? RESEARCH_POLICY : V2_POLICY : undefined),
+        workflow_version: version,
+        ...(policy ? { policy } : {}),
+        config_fingerprint: graphFingerprint(this.config.configFingerprint, version, policy),
         limits: {
           total_tokens: this.config.agentMaxTotalTokens,
           model_requests: this.config.agentMaxModelRequests,

@@ -76,6 +76,19 @@ function harness() {
 }
 
 describe("bounded supervisor decisions", () => {
+  test("scopes a discretionary research supplement to an allowed brief question", async () => {
+    const h = harness();
+    h.input.environment.request.allow_web = true;
+    h.input.completed.a = output();
+    const supplement = { action: "supplement", instruction: "核实已选问题", depends_on: ["a"] };
+    h.turn.mockResolvedValueOnce(h.reply({ ...supplement, question_ids: ["outside"] }))
+      .mockResolvedValueOnce(h.reply({ ...supplement, question_ids: ["q2"] }));
+    const decision = await h.service.decide({ ...h.input, researchSupplementQuestions: [{ id: "q2", text: "回滚窗口" }] },
+      h.input.plan.steps, new Set(["b"]), [h.input.plan.steps[1]!]);
+    expect(decision).toEqual({ ...supplement, question_ids: ["q2"] });
+    expect(h.input.trace.repair_count).toBe(1);
+  });
+
   test("five serial steps retain a read and handoff each without exceeding the default budget", async () => {
     const h = harness();
     h.input.plan.steps = Array.from({ length: 5 }, (_, i) => ({ id: `s${i}`, capability: "read" as const,

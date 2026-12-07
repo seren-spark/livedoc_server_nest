@@ -66,11 +66,15 @@ flowchart LR
 
 模型先接收区域目录、短预览、参考资料和适用记忆，再按需读原文。每次调用核算 Token 预算，压缩长历史时保留引用与分页信息，仍超限则要求缩小范围。
 
-独立文稿、多条修改及深度思考结果会触发一次 Critic 自检，最多修正一次；自检失败标记 `incomplete`，候选仍需通过确定性校验。图任务 v2 另有证据核验，失败后最多进行一次修订、补查或受影响步骤重执行，再次核验后才能交付。
+独立文稿、多条修改及深度思考结果会触发一次 Critic 自检，最多修正一次。自检失败标记 `incomplete`，候选仍需通过确定性校验。图任务 v2 另有证据核验，默认允许一轮纠错，可修订、补查或重新执行受影响的步骤。修订候选通过复验后才能交付。
 
 前端以 ProseMirror Decoration 展示差异，用户接受后才通过事务写入；手动修改目标时提示冲突，全部接受可一次撤销。
 
-图任务 v2 还支持写作 Skill、个人偏好和会话约束。选择 `research_writing` Skill 时进入研究写作流程：生成研究任务说明、按问题收集证据、按需分章节编写，并检查覆盖度与引用；不把步骤成功等同于资料齐全。
+### 研究型写作
+
+Graph v2 支持写作 Skill、个人偏好和会话约束。选择「研究型写作」Skill 后，系统生成研究简报，按必答问题收集证据，按需分章起草，并分别检查正文覆盖与事实依据。
+
+在已启用 Graph v2 的环境中，可设置 `AGENT_RESEARCH_RECOVERY_V2=true` 为新建研究任务试用新版闭环。审查会把补查绑定到具体缺项，每个任务最多补查两次。同一问题未找到新证据时停止追加检索，遵守共享模型与工具预算。逐项说明缺口并通过事实核验的候选可以部分交付。关闭开关后，新任务采用原策略，已有任务按保存的策略恢复。 [研究型写作说明](docs/research-writing.md#研究闭环试用)
 
 ### 事件与运行预算
 
@@ -94,6 +98,7 @@ flowchart LR
 | `AGENT_MAX_CONCURRENT_RUNS`  | 6      | 执行任务并发上限                                                         |
 | `AGENT_GRAPH_ENABLED`        | false  | 启用 MySQL 可恢复任务                                                    |
 | `AGENT_GRAPH_VERSION`        | v2     | 新任务工作流版本，可设为 v1                                              |
+| `AGENT_RESEARCH_RECOVERY_V2` | false  | 为新建 Graph v2 研究写作任务试用新版补查与修订闭环                       |
 | `AGENT_GRAPH_RETENTION_DAYS` | 7      | 可恢复任务保留窗口（天）                                                 |
 
 分类、主管、压缩、自检等调用共享累计预算；未知用量按估算扣账，不等于供应商账单。角色模型可通过 `AGENT_CLASSIFIER_MODEL / AGENT_PLAN_MODEL / AGENT_CRITIC_MODEL` 配置，留空复用主模型。
@@ -264,7 +269,9 @@ npm run validate:e2e:real
 
 直接执行因条件／例外题耗尽轮数导致整体评测失败；历史受控专项为 12 套、138 项通过。这些结果用于机制对照，不代表当前生产链路或总体准确率。详见[验收记录](../docs/agent-handoff-acceptance.md)与[原始报告](../docs/agent-evaluation.json)。
 
-图任务专项：`npm run test:graph:checkpoints` 检查检查点，`npm run test:graph:mysql` 验证真实 MySQL，`npm run verify:graph:real` 验证真实模型链路。研究写作题集用 `npm run validate:research-writing` 校验，真实评测用 `npm run eval:research-writing:real`；这些命令需分别运行，不能用历史报告代替。
+图任务可用 `npm run test:graph:checkpoints` 检查检查点，`npm run test:graph:mysql` 验证真实 MySQL，`npm run verify:graph:real` 验证真实模型链路。
+
+研究写作题集用 `npm run validate:research-writing` 校验。使用 `npm run eval:research-writing` 运行受控基线，追加 `-- --research-recovery-v2` 对照新版。两种策略各通过 11 个同题受控 HTTP 场景，覆盖两轮补查、重复证据停止、低预算、跨进程恢复和复验拒绝交付。真实模型的质量和成本另用 `npm run eval:research-writing:real` 验证。 [对照运行方法](docs/research-writing.md#研究闭环试用)
 
 ## 本地真实组件路径
 

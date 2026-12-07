@@ -134,6 +134,7 @@ export class AppConfig {
   readonly agentCriticModel = process.env.AGENT_CRITIC_MODEL || this.llmModel;
   readonly agentTimeoutSeconds = Number(process.env.AGENT_TIMEOUT_SECONDS ?? 300);
   readonly agentGraphEnabled = boolEnv('AGENT_GRAPH_ENABLED', false);
+  readonly agentResearchRecoveryV2 = boolEnv('AGENT_RESEARCH_RECOVERY_V2', false);
   readonly agentGraphRetentionDays = Number(process.env.AGENT_GRAPH_RETENTION_DAYS ?? 7);
   readonly agentMaxToolCalls = Number(process.env.AGENT_MAX_TOOL_CALLS ?? 24);
   readonly agentMaxOutputTokens = Number(process.env.AGENT_MAX_OUTPUT_TOKENS ?? 4096);
@@ -292,6 +293,7 @@ export class AppConfig {
       runtime_mode: this.runtimeMode,
       metadata_store: this.metadataStore,
       agent_graph_enabled: this.agentGraphEnabled,
+      agent_research_recovery_v2: this.agentResearchRecoveryV2,
       agent_graph_retention_days: this.agentGraphRetentionDays,
       vector_store: this.vectorStore,
       qdrant_collection: this.qdrantCollection,

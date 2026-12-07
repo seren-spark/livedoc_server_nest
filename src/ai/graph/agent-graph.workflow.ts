@@ -39,11 +39,18 @@ import {
   startAgentSpan,
 } from "../agent-execution.js";
 import { AuthService } from "../../auth/auth.service.js";
-import { EvidenceVerificationService, type VerificationReport } from '../evidence-verification.service.js';
+import { EvidenceVerificationService, verificationRequestEstimate, type RecoveryDecision, type VerificationInput, type VerificationReport } from '../evidence-verification.service.js';
 import { activeStepOutputs, dependencyClosure, stepArtifactKey, stepFingerprint, type StepOutputs } from '../step-versions.js';
-import { ResearchWritingService } from '../research-writing.service.js';
-import { contentHash, type ResearchBrief, type ResearchReview } from '../research-writing.js';
+import { ResearchWritingService, researchChapterCount } from '../research-writing.service.js';
+import { contentHash, focusResearchBrief, questionsForFailedClaims, researchEvidenceKeys, stalledResearchQuestions, stopResearchSupplement,
+  type ResearchBrief, type ResearchReview, type ResearchSupplement } from '../research-writing.js';
 import type { WritingSkillSnapshot } from '../writing-skills.types.js';
+import { RESEARCH_RECOVERY_POLICY } from './graph-policy.js';
+
+const RESEARCH_BATCH_CHARS = 2400;
+const SUPPLEMENT_TURNS = 4;
+type StoredResearchReview = ResearchReview & { source_keys: string[] };
+type StoredVerification = VerificationReport & { research_review_key?: string; research_question_ids?: string[] };
 
 const GraphState = Annotation.Root({
   base: Annotation<string>(),
@@ -83,6 +90,8 @@ const GraphState = Annotation.Root({
   recoveryInstruction: Annotation<string>(),
   researchBrief: Annotation<string>(),
   researchReview: Annotation<string>(),
+  researchSupplements: Annotation<ResearchSupplement[]>({ default: () => [], reducer: (_previous, current) => current }),
+  researchRecoveryAction: Annotation<RecoveryDecision['action']>(),
 });
 type State = typeof GraphState.State;
 
@@ -147,6 +156,8 @@ export class AgentGraphWorkflow {
     const request = await repo.artifact<DocumentAgentDto>(id, "input");
     const v2 = run.graph_version === 'v2';
     const research = v2 && run.payload.policy?.research_writing === true;
+    const recoveryV2 = research && run.payload.policy.version === RESEARCH_RECOVERY_POLICY.version;
+    const correctionLimit = recoveryV2 ? RESEARCH_RECOVERY_POLICY.correction_limit : 1;
     const researchSkill = research ? await repo.artifact<WritingSkillSnapshot>(id, 'selected_skill') : undefined;
     const personal = await this.settings.runtime(context);
     const budget = run.budget;
@@ -225,6 +236,43 @@ export class AgentGraphWorkflow {
         ),
       );
     const base = (state: State) => repo.artifact<any>(id, state.base);
+    const saveResearchReview = async (key: string, report: StoredResearchReview) => {
+      await repo.saveArtifact(id, generation, key, report);
+      await repo.saveDelivery(id, generation, { research_coverage_key: key, research_completeness: report.completeness });
+      const { source_keys: _sources, ...visible } = report;
+      emit('research_coverage', { ...visible, status: report.deliverable ? report.completeness : 'repairing' });
+    };
+    const publishVerification = async (key: string, report: StoredVerification) => {
+      await repo.saveDelivery(id, generation, { verification: { candidate_version: report.candidate_version,
+        passed: report.passed, claim_count: report.claims.length, action: report.recovery.action } });
+      emit('verification', { status: report.passed ? 'passed' : 'repairing', candidate_version: report.candidate_version,
+        issues: report.claims.filter(claim => claim.status !== 'supported').map(claim => ({ type: claim.status, description: claim.reason })) });
+      return { verification: key, ...(report.research_review_key ? { researchReview: report.research_review_key } : {}) };
+    };
+    const supplementFits = (state: State, chapters: number, verificationCalls: number, pendingReview: boolean,
+      supervisorTurns = 0, otherWorkerTurns = 0) => {
+      if (state.correctionCount >= correctionLimit || state.trace.supplement_count >= RESEARCH_RECOVERY_POLICY.supplement_limit ||
+        state.steps.length >= this.supervisor.maxPlanSteps() || !request.knowledge_scope && !request.allow_web && !request.references.length)
+        return false;
+      const rootTurns = 4;
+      const auditCalls = 1 + verificationCalls;
+      const currentAudit = pendingReview ? auditCalls : 0;
+      const finalRequests = rootTurns + auditCalls + chapters + Number(chapters > 0);
+      const paidResearchRequests = SUPPLEMENT_TURNS + supervisorTurns + otherWorkerTurns;
+      const requestReserve = Math.max(6, finalRequests);
+      const outputTokens = this.config.agentMaxOutputTokens;
+      const finalTokens = Math.max(this.config.agentFinalizationTokens,
+        (rootTurns + auditCalls + chapters) * Math.max(4000, outputTokens) + (chapters ? 8000 : 0));
+      return budget.execution_turns + paidResearchRequests + rootTurns <= this.config.agentMaxToolCalls &&
+        budget.model_requests + currentAudit + paidResearchRequests + requestReserve <= this.config.agentMaxModelRequests &&
+        (budget.charged_tokens ?? 0) + (budget.reserved_tokens ?? 0) +
+          (paidResearchRequests + currentAudit) * (Math.max(4000, outputTokens) + 1024) + finalTokens <= this.config.agentMaxTotalTokens;
+    };
+    const recoveringSupplement = (state: State) => {
+      if (!recoveryV2 || state.researchRecoveryAction !== 'research' || state.decision?.action !== 'dispatch') return undefined;
+      const [stepId] = state.decision.task_ids;
+      return state.researchSupplements?.find(item => item.step_id === stepId);
+    };
     const wrap =
       (name: string, work: (state: any) => Promise<any>) =>
       async (state: any) => {
@@ -264,7 +312,11 @@ export class AgentGraphWorkflow {
       const b = await base(state),
         dependencies = await completed(state);
       const env = environment(state, !step);
-      if (research && state.researchBrief) env.research_brief = await repo.artifact<ResearchBrief>(id, state.researchBrief);
+      if (research && state.researchBrief) {
+        const brief = await repo.artifact<ResearchBrief>(id, state.researchBrief);
+        const supplement = step && state.researchSupplements?.find(item => item.step_id === step.id);
+        env.research_brief = supplement ? focusResearchBrief(brief, supplement.question_ids) : brief;
+      }
       env.knowledge_snapshot = b.knowledge_snapshot;
       const value = await this.runtime.runWorker({
         task_id: step?.id ?? "primary",
@@ -498,11 +550,15 @@ export class AgentGraphWorkflow {
           if (pending.size && !ready.length)
             throw new BadRequestException("无法满足计划依赖");
           const trace = structuredClone(state.trace);
+          const brief = recoveryV2 && state.researchBrief ? await repo.artifact<ResearchBrief>(id, state.researchBrief) : undefined;
+          const researchSupplementQuestions = brief && supplementFits(state, researchChapterCount(request, researchSkill!, brief),
+            1, false, 2, 3 * pending.size) ? brief.questions.map(({ id, text }) => ({ id, text })) : [];
           const decision = await this.supervisor.decide(
             {
               environment: environment(state),
               plan: state.plan!,
               completed: done,
+              ...(recoveryV2 ? { researchSupplementQuestions } : {}),
               trace,
               execute: async () => {
                 throw new Error("图节点负责步骤执行");
@@ -527,6 +583,10 @@ export class AgentGraphWorkflow {
               trace,
               steps: [...state.steps, step],
               decision: { action: "dispatch", task_ids: [step.id] },
+              ...(decision.question_ids ? { researchSupplements: [...(state.researchSupplements ?? []), {
+                step_id: step.id, question_ids: decision.question_ids,
+                prior_evidence: [...new Set(Object.values(done).flatMap(value => researchEvidenceKeys(value)))],
+              }] } : {}),
             };
           }
           if (decision.action === "clarify")
@@ -562,7 +622,7 @@ export class AgentGraphWorkflow {
             repairReserve -
             3 * (remaining - size);
           const turns = Math.min(
-            research && step.capability === 'search' ? 8 : 4,
+            research && step.capability === 'search' && !state.researchSupplements?.some(item => item.step_id === step.id) ? 8 : SUPPLEMENT_TURNS,
             Math.floor((limit - budget.execution_turns) / size),
           );
           if (turns < 1) throw new BadRequestException("剩余执行预算不足");
@@ -695,19 +755,34 @@ export class AgentGraphWorkflow {
             b = await base(state);
           const observed = v2 ? candidateEvidence(result) : result;
           if (research) {
-            const report = await this.research.review(await repo.artifact<ResearchBrief>(id, state.researchBrief), result,
-              await completed(state), state.candidateVersion, !state.correctionCount && !state.trace.supplement_count && state.steps.length < this.supervisor.maxPlanSteps(),
-              (messages, options) => this.runtime.turn(environment(state, true), messages, [], options));
             const reportKey = `research:coverage:${state.candidateVersion}`;
-            await repo.saveArtifact(id, generation, reportKey, { ...report, source_keys: [state.primary,
+            const reviewedKey = `reviewed:v2:${state.candidateVersion}`;
+            const saved = recoveryV2 ? await repo.optionalArtifact<StoredResearchReview>(id, reportKey) : undefined;
+            if (saved) {
+              await saveResearchReview(reportKey, saved);
+              await repo.saveArtifact(id, generation, reviewedKey, { ...result, candidate_version: state.candidateVersion });
+              return { reviewed: reviewedKey, researchReview: reportKey };
+            }
+            const brief = await repo.artifact<ResearchBrief>(id, state.researchBrief);
+            const dependencies = await completed(state);
+            const previous = recoveryV2 && state.researchReview
+              ? await repo.artifact<ResearchReview>(id, state.researchReview) : undefined;
+            const stalled = stalledResearchQuestions(state.researchSupplements ?? [], dependencies);
+            const eligibleQuestionIds = recoveryV2 && supplementFits(state, researchChapterCount(request, researchSkill!, brief, result.result),
+              verificationRequestEstimate({ candidate: result.result, candidate_version: state.candidateVersion, request: environment(state).request,
+                citations: observed.citations, evidence: observed.evidence }, RESEARCH_BATCH_CHARS), true)
+              ? brief.questions.filter(question => !stalled.has(question.id)).map(question => question.id) : [];
+            const canResearch = recoveryV2 ? eligibleQuestionIds.length > 0
+              : !state.correctionCount && !state.trace.supplement_count && state.steps.length < this.supervisor.maxPlanSteps();
+            const report = await this.research.review(brief, result, dependencies, state.candidateVersion, canResearch,
+              (messages, options) => this.runtime.turn(environment(state, true), messages, [], options),
+              recoveryV2 ? { eligibleQuestionIds, actionTaken: state.researchRecoveryAction,
+                previous: previous?.candidate_version === state.candidateVersion ? undefined : previous } : undefined);
+            await saveResearchReview(reportKey, { ...report, source_keys: [state.primary,
               ...Object.values(activeStepOutputs(state.steps, state.outputs,
                 Object.keys(state.invalidated ?? {}).filter(key => state.invalidated[key]), state.base))] });
-            await repo.saveDelivery(id, generation, { research_coverage_key: reportKey,
-              research_completeness: report.completeness });
-            emit('research_coverage', { ...report, items: report.items, status: report.deliverable ? report.completeness : 'repairing' });
-            const key = `reviewed:v2:${state.candidateVersion}`;
-            await repo.saveArtifact(id, generation, key, { ...result, candidate_version: state.candidateVersion });
-            return { reviewed: key, researchReview: reportKey };
+            await repo.saveArtifact(id, generation, reviewedKey, { ...result, candidate_version: state.candidateVersion });
+            return { reviewed: reviewedKey, researchReview: reportKey };
           }
           const review = await this.document.reviewCandidate(
             result.result,
@@ -797,9 +872,11 @@ export class AgentGraphWorkflow {
             : "compose",
       )
       .addEdge("execute_step", "after_batch")
-      .addConditionalEdges("after_batch", (s) =>
-        Object.values(s.questions).some(Boolean) ? "clarify" : "decide_next",
-      )
+      .addConditionalEdges("after_batch", (s) => {
+        if (Object.values(s.questions).some(Boolean)) return "clarify";
+        const supplement = recoveringSupplement(s);
+        return supplement && Object.hasOwn(s.outputs, supplement.step_id) ? "compose" : "decide_next";
+      })
       .addEdge('clarify', 'update_constraints')
       .addConditionalEdges("compose", (s) =>
         Object.values(s.questions).some(Boolean)
@@ -826,23 +903,58 @@ export class AgentGraphWorkflow {
         const candidate = await output(state.reviewed), b = await base(state);
         const observed = candidateEvidence(candidate);
         const dependencies = await completed(state);
+        const key = `verification:${state.candidateVersion}`;
+        const saved = recoveryV2 ? await repo.optionalArtifact<StoredVerification>(id, key) : undefined;
+        if (saved) {
+          if (saved.research_review_key) await saveResearchReview(saved.research_review_key, await repo.artifact(id, saved.research_review_key));
+          return publishVerification(key, saved);
+        }
         emit('verification', { status: state.correctionCount ? 'rechecking' : 'checking', candidate_version: state.candidateVersion });
-        const report = await this.verification.verify({
-          ...(research ? { batch_chars: 2400 } : {}),
+        const verificationInput: VerificationInput = {
+          ...(research ? { batch_chars: RESEARCH_BATCH_CHARS } : {}),
           candidate: candidate.result, candidate_version: state.candidateVersion,
           request: environment(state).request, plan: state.plan ?? undefined,
           constraints: writingConstraints(b.context), citations: observed.citations, evidence: observed.evidence,
           step_evidence: Object.fromEntries(Object.entries(dependencies).map(([key, value]) => [key, value.citations.map((citation) => citation.id)])),
           step_findings: Object.fromEntries(Object.entries(dependencies).map(([key, value]) => [key, value.handoff])),
           signal,
-        }, (messages, options) => this.runtime.turn(environment(state, true), messages, [], options)).catch(async (error) => {
+        };
+        const report = await this.verification.verify(verificationInput, (messages, options) =>
+          this.runtime.turn(environment(state, true), messages, [], options)).catch(async (error) => {
           emit('verification', { status: 'incomplete', candidate_version: state.candidateVersion,
             message: error instanceof Error ? error.message : '证据核验未完成' });
           await events;
           throw error;
         });
+        let researchReview: string | undefined;
+        let researchQuestionIds: string[] = [];
         if (research && state.researchReview) {
-          const coverage = await repo.artifact<ResearchReview>(id, state.researchReview);
+          let coverage = await repo.artifact<StoredResearchReview>(id, state.researchReview);
+          if (recoveryV2 && (report.recovery.action === 'research' || report.passed && coverage.recovery.action === 'research')) {
+            const brief = await repo.artifact<ResearchBrief>(id, state.researchBrief);
+            const fits = supplementFits(state, researchChapterCount(request, researchSkill!, brief, candidate.result),
+              verificationRequestEstimate(verificationInput, RESEARCH_BATCH_CHARS), false);
+            if (report.passed) {
+              const stalled = stalledResearchQuestions(state.researchSupplements ?? [], dependencies);
+              researchQuestionIds = fits ? coverage.recovery.question_ids!.filter(question => !stalled.has(question)) : [];
+              const targets = researchQuestionIds;
+              if (!targets.length) {
+                coverage = { ...coverage, ...stopResearchSupplement(coverage) };
+              } else {
+                const instruction = brief.questions.filter(question => targets.includes(question.id)).map(question =>
+                  `${question.id} ${question.text}：${coverage.items.find(item => item.question_id === question.id)!.reason}`).join('\n') +
+                  '\n仍缺资料或存在分歧时，在对应问题处逐项说明。';
+                coverage = { ...coverage, recovery: { action: 'research', instruction, question_ids: targets } };
+              }
+              // Artifact keys are immutable. Publish the applied decision under a separate key.
+              researchReview = `${state.researchReview}:decision:${contentHash(coverage.recovery)}`;
+              await saveResearchReview(researchReview, coverage);
+            } else {
+              researchQuestionIds = fits && !state.trace.supplement_count ? questionsForFailedClaims(report, coverage) : [];
+              if (!researchQuestionIds.length) report.recovery = { ...report.recovery, action: 'repair',
+                instruction: `${report.recovery.instruction}\n补查不可用。按现有证据更正或移除未核实结论，逐项说明剩余缺口。` };
+            }
+          }
           if (report.passed && !coverage.deliverable) {
             report.passed = false;
             report.recovery = { action: coverage.recovery.action === 'none' ? 'repair' : coverage.recovery.action,
@@ -850,24 +962,24 @@ export class AgentGraphWorkflow {
               ...(coverage.recovery.question ? { question: coverage.recovery.question } : {}) };
           }
         }
-        const key = `verification:${state.candidateVersion}`;
-        await repo.saveArtifact(id, generation, key, report);
-        await repo.saveDelivery(id, generation, { verification: { candidate_version: report.candidate_version,
-          passed: report.passed, claim_count: report.claims.length, action: report.recovery.action } });
-        emit('verification', { status: report.passed ? 'passed' : 'repairing', candidate_version: state.candidateVersion,
-          issues: report.claims.filter((claim) => claim.status !== 'supported').map((claim) => ({ type: claim.status, description: claim.reason })) });
-        return { verification: key };
+        const result = { ...report, ...(researchReview ? { research_review_key: researchReview } : {}),
+          ...(researchQuestionIds.length ? { research_question_ids: researchQuestionIds } : {}) };
+        await repo.saveArtifact(id, generation, key, result);
+        return publishVerification(key, result);
       }))
       .addNode('recover_candidate', wrap('recover_candidate', async (state: State) => {
-        const report = await repo.artifact<VerificationReport>(id, state.verification);
-        if (state.correctionCount >= 1)
-          throw new AgentExecutionError('AGENT_REVIEW_FAILED', '证据问题在一次纠错后仍未通过核验，请调整要求');
+        const report = await repo.artifact<StoredVerification>(id, state.verification);
+        if (state.correctionCount >= correctionLimit)
+          throw new AgentExecutionError('AGENT_REVIEW_FAILED', recoveryV2 ? '研究报告在纠错额度内仍未通过核验，请补充资料或调整要求'
+            : '证据问题在一次纠错后仍未通过核验，请调整要求');
         const candidateVersion = state.candidateVersion + 1;
-        const common = { correctionCount: 1, candidateVersion, recoveryInstruction: report.recovery.instruction };
+        const common = { correctionCount: state.correctionCount + 1, candidateVersion, recoveryInstruction: report.recovery.instruction,
+          ...(recoveryV2 ? { researchRecoveryAction: report.recovery.action } : {}) };
+        const targets = recoveryV2 ? report.research_question_ids : undefined;
         if (report.recovery.action === 'clarify') return { ...common,
           questions: { verification: { question: report.recovery.question || report.recovery.instruction, choices: [] } } };
         if (research && (['none', 'repair'].includes(report.recovery.action) || report.recovery.action === 'research' &&
-          (state.trace.supplement_count || state.steps.length >= this.supervisor.maxPlanSteps()))) {
+          (!targets?.length && state.trace.supplement_count || state.steps.length >= this.supervisor.maxPlanSteps()))) {
           if (report.recovery.action === 'research') {
             report.recovery.action = 'repair';
             report.recovery.instruction += ' 补查额度已使用，仅根据现有证据修订并逐项说明仍缺资料的部分。';
@@ -881,7 +993,7 @@ export class AgentGraphWorkflow {
           await repo.saveArtifact(id, generation, key, { ...candidate, result: revised });
           const reportKey = `${state.verification}:repair`;
           await repo.saveArtifact(id, generation, reportKey, report);
-          return { ...common, primary: key, verification: reportKey };
+          return { ...common, primary: key, verification: reportKey, ...(recoveryV2 ? { researchRecoveryAction: 'repair' as const } : {}) };
         }
         if (report.recovery.action === 'repair' || report.recovery.action === 'none') {
           const candidate = await output(state.reviewed), b = await base(state);
@@ -902,12 +1014,18 @@ export class AgentGraphWorkflow {
         }
         const done = await completed(state);
         if (report.recovery.action === 'research') {
-          if (state.trace.supplement_count || state.steps.length >= this.supervisor.maxPlanSteps())
+          const cap = targets?.length ? RESEARCH_RECOVERY_POLICY.supplement_limit : 1;
+          if (state.trace.supplement_count >= cap || state.steps.length >= this.supervisor.maxPlanSteps())
             throw new AgentExecutionError('AGENT_REVIEW_FAILED', '补充研究额度已使用，请补充资料后重新生成');
-          const step = { id: `verification_research_${state.planVersion}`, capability: 'search' as const,
+          let stepId = `verification_research_${recoveryV2 ? candidateVersion : state.planVersion}`;
+          while (recoveryV2 && state.steps.some(step => step.id === stepId)) stepId += '_';
+          const step = { id: stepId, capability: 'search' as const,
             description: report.recovery.instruction, depends_on: Object.keys(done) };
           const trace = { ...state.trace, supplement_count: state.trace.supplement_count + 1 };
           return { ...common, trace, steps: [...state.steps, step],
+            ...(targets?.length ? { decision: { action: 'dispatch' as const, task_ids: [step.id] },
+              researchSupplements: [...(state.researchSupplements ?? []), { step_id: step.id, question_ids: targets,
+              prior_evidence: [...new Set([...Object.values(done), await output(state.reviewed)].flatMap(value => researchEvidenceKeys(value)))] }] } : {}),
             plan: state.plan ?? { goal: request.query, outline: [], constraints: [], steps: [step] } };
         }
         const invalidated = dependencyClosure(state.steps, report.recovery.step_ids);
@@ -926,6 +1044,8 @@ export class AgentGraphWorkflow {
       })
       .addConditionalEdges('recover_candidate', async (state: State) => {
         if (Object.values(state.questions).some(Boolean)) return 'clarify';
+        const supplement = recoveringSupplement(state);
+        if (supplement) return new Send('execute_step', { ...state, stepId: supplement.step_id });
         const report = await repo.artifact<VerificationReport>(id, state.verification);
         return ['repair', 'none'].includes(report.recovery.action) ? research ? 'review_candidate' : 'verify_evidence' : state.steps.length ? 'decide_next' : 'compose';
       });

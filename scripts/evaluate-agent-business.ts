@@ -26,6 +26,7 @@ const switching = args.includes('--switching');
 const capacity = args.includes('--capacity');
 const research = args.includes('--research');
 const researchBaseline = args.includes('--research-baseline');
+const researchRecoveryV2 = args.includes('--research-recovery-v2');
 const enhancements = args.includes('--enhancements') || research;
 const features = research ? ['research'] : option('--feature')?.split(',');
 const capacityProtocol = { version: 'agent-capacity-v1', global_run_limit: 2, task_count: 4, actors: 3, controlled_gates: true };
@@ -33,6 +34,7 @@ assert(!capacity || (!real && !switching && !enhancements), 'Capacity verificati
 assert(!enhancements || !switching, 'Select one evaluation suite');
 assert(!features || enhancements, '--feature requires --enhancements');
 assert(!researchBaseline || research, '--research-baseline requires --research');
+assert(!researchRecoveryV2 || research && !researchBaseline, '--research-recovery-v2 requires the research writing Skill');
 assert(!features || features.every((feature) => ['verification', 'skills', 'memory', 'context', 'research'].includes(feature)), 'Unknown enhancement feature');
 const datasetText = readFileSync(resolve(root, research ? 'evals/agent-research-cases.json' : enhancements ? 'evals/agent-enhancement-cases.json' : switching ? 'evals/agent-switch-cases.json' : 'evals/agent-business-cases.json'), 'utf8');
 const cases: BusinessCase[] = JSON.parse(datasetText);
@@ -63,6 +65,7 @@ if (enhancements) {
 
 for (const item of cases) assert(item.id && item.query && Array.isArray(item.required));
 const matchingCases = cases.filter((item) => (!real || item.real) &&
+  (!researchBaseline || !item.scenario.startsWith('recovery_') && item.scenario !== 'recheck') &&
   (!features || features.includes(item.feature ?? '')) &&
   (!args.includes('--case') || option('--case')!.split(',').includes(item.id)));
 if (enhancements) assert(matchingCases.length > 0, 'No matching enhancement cases');
@@ -271,7 +274,7 @@ async function server() {
 
 async function evaluate() {
   const implementationFiles = [
-    'scripts/evaluate-agent-business.ts', 'scripts/agent-business-model.ts', 'scripts/agent-business-budget.ts',
+    'scripts/evaluate-agent-business.ts', 'scripts/agent-business-model.ts', 'scripts/research-business-model.ts', 'scripts/agent-business-budget.ts',
     'scripts/agent-quality.ts', 'package-lock.json',
     ...readdirSync(resolve(root, 'src'), { recursive: true }).map(String).filter((file) => file.endsWith('.ts'))
       .map((file) => `src/${file.replaceAll('\\', '/')}`),
@@ -298,6 +301,8 @@ async function evaluate() {
   let child: ChildProcess | undefined;
   let address = '', metadata: any;
   let contextLimits: { window: number; max_output_tokens: number } | undefined;
+  let activeRecoveryV2 = researchRecoveryV2;
+  let controlledRecoveryBudget = false;
   let gateReached = false;
   const pending = new Map<string, { resolve: (value: any) => void; reject: (error: Error) => void }>();
   const rpc = (operation: string, data: unknown = {}): Promise<any> => new Promise((resolveCall, reject) => {
@@ -306,7 +311,8 @@ async function evaluate() {
     pending.set(id, { resolve: (value) => { clearTimeout(timer); resolveCall(value); }, reject: (error) => { clearTimeout(timer); reject(error); } });
     child!.send({ id, operation, data });
   });
-  const start = async () => {
+  const start = async (recoveryV2 = researchRecoveryV2) => {
+    activeRecoveryV2 = recoveryV2;
     const url = new URL(process.env.GRAPH_TEST_DATABASE_URL ?? environment.DATABASE_URL!);
     url.pathname = `/${databaseName}`;
     const inherited = Object.fromEntries(Object.entries(environment).filter(([key]) =>
@@ -333,6 +339,8 @@ async function evaluate() {
         METADATA_STORE: 'mysql', MEMORY_STORE: 'mysql', INDEX_JOB_STORE: 'mysql',
         DATABASE_URL: url.toString(), LIVEDOC_RUN_MIGRATIONS: 'true', AGENT_GRAPH_ENABLED: 'true',
         AGENT_GRAPH_VERSION: enhancements ? 'v2' : 'v1',
+        AGENT_RESEARCH_RECOVERY_V2: String(recoveryV2),
+        ...(controlledRecoveryBudget ? { AGENT_MAX_TOTAL_TOKENS: '26000' } : {}),
         CONVERSATION_CONSTRAINTS_ENABLED: 'true', DOCUMENT_MEMORY_ENABLED: 'false',
         VECTOR_STORE: real ? 'qdrant' : 'memory', EMBEDDING_PROVIDER: real ? 'transformers' : 'hash',
         RERANK_PROVIDER: real ? 'bge' : 'heuristic', SPARSE_EMBEDDING_PROVIDER: real ? 'qdrant_idf' : 'memory_bm25',
@@ -508,6 +516,12 @@ async function evaluate() {
       row.attempts = [];
       row.run_ids = [];
       try {
+        const lowBudget = !real && item.scenario === 'recovery_budget';
+        if (lowBudget !== controlledRecoveryBudget || activeRecoveryV2 !== researchRecoveryV2) {
+          controlledRecoveryBudget = lowBudget;
+          await stop();
+          await start();
+        }
         if (enhancements && item.feature === 'context' && !contextLimits) {
           contextLimits = { window: 16384, max_output_tokens: 1024 };
           await stop();
@@ -543,7 +557,13 @@ async function evaluate() {
         input.editor_snapshot.selection.text = paragraph;
         if (research) {
           input.mode = 'agent'; input.output_target = 'new_document'; input.editor_snapshot.selection.text = '';
-          input.references = [{ id: 'research-source', kind: 'text', title: 'Orion 原始资料',
+          input.references = item.scenario.startsWith('recovery_') ? [
+            { id: 'research-source', kind: 'text', title: 'Orion 项目资料', content: 'Orion 项目的负责人为陈青。' },
+            ...(item.scenario === 'recovery_two' ? [
+              { id: 'research-window', kind: 'text' as const, title: 'Orion 回滚说明', content: 'Orion 的回滚窗口为48小时。' },
+              { id: 'research-drill', kind: 'text' as const, title: 'Orion 演练记录', content: 'Orion 每季度演练一次。' },
+            ] : []),
+          ] : [{ id: 'research-source', kind: 'text', title: 'Orion 原始资料',
             content: 'Orion 项目的负责人为陈青，回滚窗口为上线后的48小时。资料未记录实际案例和预算。' }];
           const skillId = researchBaseline ? 'builtin-technical-article' : 'builtin-research-writing';
           const selected = await http('GET', `/ai/skills/${skillId}`, token);
@@ -765,7 +785,10 @@ async function evaluate() {
               }
               const successfulTools = snapshot.run.payload.traces.filter((span: any) => span.kind === 'tool' && span.status === 'success').map((span: any) => span.span_id);
               assert(successfulTools.length > 0, 'No successful step to reuse');
-              if (item.scenario === 'restart') { await stop(); await start(); }
+              if (item.scenario === 'restart') {
+                await stop();
+                await start(research ? false : researchRecoveryV2);
+              }
               const continued = await http('POST', `/ai/agent/runs/${run.run_id}/resume`, token,
                 { request_id: randomUUID(), expected_revision: settled.revision, action: 'continue' });
               assert.equal(continued.status, 200);
@@ -1111,12 +1134,21 @@ async function evaluate() {
           row.context_observation = { compressed_spans: compacted.length,
             retrieval_attempts: retrievals.length, successful_retrievals: retrievals.filter((span: any) => span.status === 'success').length,
             artifacts: final.inspection.context_artifacts };
-        } else assert(delivery?.result, 'Missing persisted delivery');
-        if (research) {
+        } else if (!(research && item.scenario === 'recheck')) assert(delivery?.result, 'Missing persisted delivery');
+        if (research && item.scenario === 'recheck') {
+          assert.equal(final.run.status, 'failed');
+          assert.equal(final.inspection.run.payload.failure?.code, 'AGENT_REVIEW_FAILED');
+          assert(!delivery, 'A draft with failed evidence verification was published');
+          const decisions = final.inspection.verifications.filter((value: { key: string; report: { candidate_version: number } }) =>
+            !value.key.endsWith(':repair'));
+          assert.deepEqual(decisions.map((value: any) => value.report.candidate_version), researchRecoveryV2 ? [0, 1, 2] : [0, 1]);
+          assert(decisions.every((value: any) => !value.report.passed));
+          row.checks.push({ name: 'rejects_persistently_unsupported_research_candidate', passed: true });
+        } else if (research) {
           assert.equal(delivery?.result?.kind, 'document');
           for (const fact of item.required) assert(delivery.result.markdown.includes(fact), `Research output missing ${fact}`);
           assert.equal(final.inspection.verifications.at(-1)?.report.passed, true, 'Final research candidate was not fact verified');
-          row.research_treatment = researchBaseline ? 'baseline' : 'research_writing';
+          row.research_treatment = researchBaseline ? 'baseline' : researchRecoveryV2 ? 'research_recovery_v2' : 'research_writing';
           if (!researchBaseline) {
             const details = await http('GET', `/ai/agent/runs/${final.run.run_id}/research`, token);
             assert.equal(details.status, 200, JSON.stringify(details.data));
@@ -1127,7 +1159,31 @@ async function evaluate() {
             if (item.scenario === 'chapters') assert(final.inspection.run.payload.traces.filter((span: any) => span.name === 'research_section').length >= 4);
             const progress = row.attempts.at(-1).events.filter((frame: any) => frame.event === 'research_progress');
             assert(progress.every((frame: any) => frame.data.searches <= 3), 'Researcher exceeded hard search limit');
-            assert.equal(final.inspection.run.payload.policy.version, 'agent-v2-research-1');
+            assert.equal(final.inspection.run.payload.policy.version, researchRecoveryV2 ? 'agent-v2-research-2' : 'agent-v2-research-1');
+            const events = row.attempts.flatMap((attempt: any) => attempt.events ?? []);
+            const supplements = new Set<string>(events.filter((frame: any) => frame.event === 'step' && frame.data.status === 'done' &&
+              /^verification_research_|^supplement_*$/u.test(frame.data.id)).map((frame: any) => frame.data.id));
+            const budget = final.inspection.run.budget;
+            row.research_metrics = {
+              covered_questions: details.data.coverage.items.filter((item: any) => item.status === 'covered').length,
+              required_questions: details.data.brief.questions.length,
+              claims_verified: final.inspection.verifications.at(-1).report.claims.length,
+              supplement_rounds: supplements.size, model_requests: budget.model_requests, charged_tokens: budget.charged_tokens,
+            };
+            if (item.scenario === 'repair') assert.equal(supplements.size, 0, 'Existing evidence gaps should be repaired without research');
+            if (item.scenario === 'recovery_two') {
+              assert.equal(supplements.size, researchRecoveryV2 ? 2 : 1);
+              assert.equal(details.data.coverage.completeness, researchRecoveryV2 ? 'complete' : 'partial');
+              if (researchRecoveryV2) {
+                assert(delivery.result.markdown.includes('每季度'), 'Second targeted supplement did not reach delivery');
+                assert.deepEqual([...supplements].map(id => details.data.notes.filter((note: any) => note.task_id === id)
+                  .map((note: any) => note.question_id)), [['q2'], ['q3']], 'Supplemental workers must stay on their assigned questions');
+              }
+            }
+            if (item.scenario === 'recovery_stalled' || item.scenario === 'recovery_budget') {
+              assert.equal(supplements.size, item.scenario === 'recovery_stalled' ? 1 : 0);
+              assert.equal(details.data.coverage.completeness, 'partial');
+            }
             row.checks.push({ name: 'research_coverage_evidence_and_bounded_execution', passed: true });
           }
         }
@@ -1243,8 +1299,9 @@ async function evaluate() {
       suite: capacity ? 'capacity' : enhancements ? 'enhancements' : switching ? 'switching' : 'business',
       rubric_version: enhancements ? 'agent-enhancements-v1' : 'agent-business-v3', database: databaseName, metadata,
       ...(enhancements ? { selected_features: [...new Set(selected.map((item) => item.feature))] } : {}),
-      ...(research ? { research_protocol: { version: 'research-evaluation-1', treatment: researchBaseline ? 'baseline' : 'research_writing',
-        search_limit: 3, correction_limit: 1, synthetic_only: true } } : {}),
+      ...(research ? { research_protocol: { version: 'research-evaluation-1',
+        treatment: researchBaseline ? 'baseline' : researchRecoveryV2 ? 'research_recovery_v2' : 'research_writing',
+        search_limit: 3, correction_limit: researchRecoveryV2 ? 2 : 1, synthetic_only: true } } : {}),
       model_requests: JSON.parse(readFileSync(counterPath, 'utf8')).requests, initial_model_requests: initialRequests, run_model_requests: JSON.parse(readFileSync(counterPath, 'utf8')).requests - initialRequests,
       model_http: wireRecords(), request_limit: real ? 100 : null,
       background_wiki_capture: false, document_memory_extraction: false,

@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { AgentResult, AgentCitation } from './document-agent.types.js';
 import type { WorkerHandoff } from './agent-handoff.js';
+import type { WorkerOutput } from './agent-runtime.types.js';
+import type { VerificationReport } from './evidence-verification.service.js';
 
 const id = z.string().min(1).max(160);
 const text = z.string().trim().min(1).max(4000);
@@ -74,14 +76,64 @@ export const coverageSchema = z.object({ candidate_version: z.number().int().non
   citation_ids: z.array(id).max(40), reason: text, gap_declared: z.boolean(),
 }).strict()).max(20), recovery: z.object({ action: z.enum(['none', 'repair', 'research', 'clarify']),
   instruction: z.string().max(8000), question: text.optional() }).strict() }).strict();
-export type ResearchReview = z.infer<typeof coverageSchema> & { deliverable: boolean; completeness: 'complete' | 'partial' };
+const recoveryCoverageSchema = coverageSchema.extend({
+  recovery: coverageSchema.shape.recovery.extend({ question_ids: z.array(id).min(1).max(20).optional() }),
+});
+export type ResearchReview = z.infer<typeof recoveryCoverageSchema> & { deliverable: boolean; completeness: 'complete' | 'partial' };
+
+export interface ResearchSupplement {
+  step_id: string;
+  question_ids: string[];
+  prior_evidence: string[];
+}
+
+export function researchEvidenceKeys(output: WorkerOutput, questionId?: string): string[] {
+  const citations = new Map(output.citations.map(citation => [citation.id, citation]));
+  const notes = output.research_notes?.find(note => note.question_id === questionId);
+  const relevant = questionId ? new Set([...(notes?.findings ?? []), ...(notes?.conflicts ?? [])]
+    .flatMap(finding => finding.evidence_ids)) : undefined;
+  return output.observations.flatMap(({ citation_id, content }) => {
+    const citation = citations.get(citation_id);
+    if (!citation || !content.trim() || relevant && !relevant.has(citation_id) ||
+      citation.evidence_kind === 'search_summary' || citation.evidence_kind === 'tool_output' ||
+      citation.kind === 'web' && citation.evidence_kind !== 'source') return [];
+    return [contentHash([citation.kind, citation.url ?? citation.doc_id ?? citation.import_id ?? citation.reference_id ??
+      citation.source_anchor ?? citation.title, citation.version, citation.snapshot_hash, content.trim()])];
+  });
+}
+
+export function stalledResearchQuestions(supplements: ResearchSupplement[], completed: Record<string, WorkerOutput>): Set<string> {
+  const stalled = new Set<string>();
+  for (const { step_id, question_ids, prior_evidence } of supplements) {
+    const output = completed[step_id];
+    if (!output) continue;
+    const previous = new Set(prior_evidence);
+    for (const questionId of question_ids) {
+      if (researchEvidenceKeys(output, questionId).some(key => !previous.has(key))) stalled.delete(questionId);
+      else stalled.add(questionId);
+    }
+  }
+  return stalled;
+}
+
+export function focusResearchBrief(brief: ResearchBrief, questionIds: string[]): ResearchBrief {
+  const ids = new Set(questionIds);
+  return {
+    ...brief,
+    questions: brief.questions.filter(question => ids.has(question.id)),
+    sections: brief.sections.filter(section => section.question_ids.some(id => ids.has(id)))
+      .map(section => ({ ...section, question_ids: section.question_ids.filter(id => ids.has(id)) })),
+  };
+}
 export function candidateText(candidate: AgentResult, field: string, editId?: string): string | undefined {
   if (candidate.kind === 'document' && field === 'markdown') return candidate.markdown;
   if (candidate.kind === 'answer' && field === 'answer') return candidate.answer;
   if (candidate.kind === 'edits' && field === 'edit') return candidate.edits.find(e => e.id === editId)?.content_markdown;
 }
-export function validateResearchReview(value: unknown, brief: ResearchBrief, candidate: AgentResult, version: number, evidenceIds: string[]): ResearchReview {
-  const report = coverageSchema.parse(value), known = new Set(evidenceIds);
+export function validateResearchReview(value: unknown, brief: ResearchBrief, candidate: AgentResult, version: number,
+  evidenceIds: string[], targetedRecovery = false): ResearchReview {
+  const report = (targetedRecovery ? recoveryCoverageSchema : coverageSchema).parse(value) as z.infer<typeof recoveryCoverageSchema>;
+  const known = new Set(evidenceIds);
   if (report.candidate_version !== version || report.items.length !== brief.questions.length ||
     new Set(report.items.map(i => i.question_id)).size !== report.items.length) throw new Error('覆盖报告版本或问题数量失配');
   for (const item of report.items) {
@@ -94,11 +146,32 @@ export function validateResearchReview(value: unknown, brief: ResearchBrief, can
     if ((item.status === 'covered' || item.gap_declared) && !item.locations.length) throw new Error('覆盖内容或缺口声明必须有实际文章位置');
     if (item.status === 'covered' && !item.citation_ids.length) throw new Error('已覆盖问题缺少证据');
   }
+  const targets = report.recovery.question_ids;
+  if (targetedRecovery && report.recovery.action === 'research' &&
+    (!targets?.length || new Set(targets).size !== targets.length ||
+      targets.some(id => !report.items.some(item => item.question_id === id && item.status !== 'covered'))))
+    throw new Error('补查必须关联未充分回答或存在冲突的必答问题');
+  if (report.recovery.action !== 'research' && targets) throw new Error('只有补查动作可指定补查问题');
   const complete = report.items.every(i => i.status === 'covered');
   const deliverable = report.recovery.action === 'none' && report.items.every(i => i.status === 'covered' || i.gap_declared);
   if (report.recovery.action === 'none' && !deliverable || report.recovery.action !== 'none' && !report.recovery.instruction.trim() ||
     report.recovery.action === 'clarify' && !report.recovery.question?.trim()) throw new Error('覆盖问题缺少有效恢复动作');
   return { ...report, deliverable, completeness: complete ? 'complete' : 'partial' };
+}
+
+export function stopResearchSupplement(review: ResearchReview): ResearchReview {
+  const gaps = review.items.filter(item => item.status !== 'covered' && !item.gap_declared);
+  if (!gaps.length) return { ...review, deliverable: true, recovery: { action: 'none', instruction: '' } };
+  return { ...review, recovery: { action: 'repair',
+    instruction: `停止补查。用已有证据回答以下问题，仍缺资料或有冲突时逐项明确说明：${gaps.map(item => `${item.question_id} ${item.reason}`).join('；')}` } };
+}
+
+export function questionsForFailedClaims(report: VerificationReport, coverage: ResearchReview): string[] {
+  const failed = report.claims.filter(claim => report.recovery.claim_ids.includes(claim.id));
+  const matches = failed.map(({ location }) => coverage.items.filter(item => item.locations.some(part =>
+    part.field === location.field && part.edit_id === location.edit_id && part.start < location.end && location.start < part.end))
+    .map(item => item.question_id));
+  return matches.some(ids => !ids.length) ? [] : [...new Set(matches.flat())];
 }
 
 export interface WebSourceSnapshot { content: string; hash: string; fetched_at: string; complete: boolean }

@@ -1,11 +1,12 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { ResearchWritingService } from '../src/ai/research-writing.service.js';
-import { validateBrief, validateResearchNotes, validateResearchReview, emptyResearchProgress, researchSearchStart, researchSearchEnd, sourceExcerpts } from '../src/ai/research-writing.js';
+import { validateBrief, validateResearchNotes, validateResearchReview, emptyResearchProgress, focusResearchBrief, questionsForFailedClaims, researchEvidenceKeys,
+  researchSearchStart, researchSearchEnd, sourceExcerpts, stalledResearchQuestions, stopResearchSupplement } from '../src/ai/research-writing.js';
 import { RESEARCH_POLICY, V2_POLICY, supportedPolicy } from '../src/ai/graph/graph-policy.js';
 import { emptyUsage, type WorkerOutput } from '../src/ai/agent-runtime.types.js';
 import { BUILTIN_WRITING_SKILLS } from '../src/ai/writing-skills.service.js';
 import { request } from './fixtures/agent-request.js';
-import { EvidenceVerificationService } from '../src/ai/evidence-verification.service.js';
+import { EvidenceVerificationService, type VerificationReport } from '../src/ai/evidence-verification.service.js';
 
 export const brief = { goal: '解释原理和限制', audience: '开发者', deliverable: '技术文章', constraints: [], unknowns: [], preferred_sources: [],
   questions: [{ id: 'q1', text: '原理', section_ids: ['s1'] }, { id: 'q2', text: '限制', section_ids: ['s2'] }],
@@ -91,6 +92,59 @@ describe('research writing boundaries', () => {
     expect(() => validateResearchReview(stale, brief, candidate.result, 0, ['e1'])).toThrow();
     const omitted = coverage(); omitted.items.pop();
     expect(() => validateResearchReview(omitted, brief, candidate.result, 0, ['e1'])).toThrow();
+  });
+  test('only allows targeted recovery to supplement existing incomplete questions', () => {
+    const report = { ...coverage(), recovery: { action: 'research', instruction: '补查限制', question_ids: ['q2'] } };
+    const validate = (value: unknown, targeted = true) => validateResearchReview(value, brief, candidate.result, 0, ['e1'], targeted);
+    expect(validate(report).recovery.question_ids).toEqual(['q2']);
+    expect(() => validate(report, false)).toThrow();
+    for (const question_ids of [[], ['q1'], ['unknown'], ['q2', 'q2']])
+      expect(() => validate({ ...report, recovery: { ...report.recovery, question_ids } })).toThrow();
+    expect(stopResearchSupplement(validate(report))).toMatchObject({ deliverable: true, completeness: 'partial', recovery: { action: 'none' } });
+    report.items[1]!.gap_declared = false;
+    expect(stopResearchSupplement(validate(report))).toMatchObject({ deliverable: false, recovery: { action: 'repair' } });
+  });
+  test('narrows the supplemental brief and ignores repeated or non-original evidence for the target', () => {
+    const focused = focusResearchBrief(brief, ['q2']);
+    expect(validateBrief(focused).questions.map(q => q.id)).toEqual(['q2']);
+    expect(focused.sections.map(s => s.id)).toEqual(['s2']);
+    expect(() => researchSearchStart(emptyResearchProgress(), 'search_knowledge_base',
+      { query: '无关', question_id: 'q1', gap_reason: '尝试转题' }, focused)).toThrow();
+
+    const source = { ...candidate.citations[0]!, kind: 'web' as const, url: 'https://example.com/source',
+      snapshot_hash: 'snapshot-one', evidence_kind: 'source' as const };
+    const first = { ...candidate, citations: [source] };
+    const duplicate = { ...candidate, citations: [{ ...source, id: 'e2' }],
+      observations: [{ citation_id: 'e2', content: candidate.observations[0]!.content }],
+      research_notes: [{ question_id: 'q2', findings: [{ statement: '同一证据', evidence_ids: ['e2'] }], missing: [], conflicts: [] }] };
+    const steps = [{ step_id: 'supplement', question_ids: ['q2'], prior_evidence: researchEvidenceKeys(first) }];
+    expect(stalledResearchQuestions(steps, { supplement: duplicate })).toEqual(new Set(['q2']));
+    const newSource = { ...duplicate, citations: [{ ...duplicate.citations[0]!, snapshot_hash: 'snapshot-two' }] };
+    expect(stalledResearchQuestions(steps, { supplement: newSource })).toEqual(new Set());
+    const summary = { ...newSource, citations: [{ ...newSource.citations[0]!, evidence_kind: 'search_summary' as const }] };
+    expect(stalledResearchQuestions(steps, { supplement: summary })).toEqual(new Set(['q2']));
+  });
+  test('passes the preceding review and executed action into the new coverage prompt', async () => {
+    const next = { ...coverage(), candidate_version: 1 };
+    const previous = validateResearchReview(coverage(), brief, candidate.result, 0, ['e1']);
+    const turn = jest.fn<any>(async (messages: any[], options: any) => {
+      expect(options.prompt_version).toBe('research-writing-2');
+      expect(JSON.parse(messages[1].content)).toMatchObject({ eligible_question_ids: ['q2'],
+        previous_review: { candidate_version: 0, action_taken: 'repair', items: [{ question_id: 'q2' }] } });
+      return { role: 'assistant', content: JSON.stringify(next) };
+    });
+    await expect(new ResearchWritingService().review(brief, candidate, {}, 1, true, turn,
+      { eligibleQuestionIds: ['q2'], previous, actionTaken: 'repair' })).resolves.toMatchObject({ candidate_version: 1, deliverable: true });
+  });
+  test('only supplements verification failures that map to a known question location', () => {
+    const review = validateResearchReview(coverage(), brief, candidate.result, 0, ['e1']);
+    const report: VerificationReport = { candidate_version: 0, passed: false,
+      claims: [{ id: 'claim', location: { field: 'markdown', start: 12, end: 18 }, text: '无法核实', citation_ids: ['e1'],
+        step_ids: [], status: 'unsupported', reason: '缺少原文' }],
+      recovery: { action: 'research', claim_ids: ['claim'], step_ids: [], instruction: '核实限制' } };
+    expect(questionsForFailedClaims(report, review)).toEqual(['q2']);
+    report.claims[0]!.location = { field: 'edit', edit_id: 'another', start: 12, end: 18 };
+    expect(questionsForFailedClaims(report, review)).toEqual([]);
   });
   test('coverage service propagates technical failures and repairs preserve targets', async () => {
     const service = new ResearchWritingService();

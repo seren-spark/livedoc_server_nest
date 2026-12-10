@@ -12,17 +12,20 @@ const call = (name: string, args: unknown) => ({ message: { role: 'assistant' as
 export function researchBusinessModel(payload: any, messages: AgentMessage[], tools: FunctionTool[]) {
   const query = String(payload.query ?? payload.brief?.goal ?? '');
   const recoveryCase = /research-recovery-(two|stalled|budget)/u.exec(query)?.[1];
+  const formatCase = /research-format-(comparison|overview|checklist)/u.exec(query)?.[1];
   if (payload.purpose === 'research_brief') {
     const missing = query.includes('research-missing'), chapters = query.includes('research-chapters');
+    const hasThirdQuestion = missing || recoveryCase === 'two' || Boolean(formatCase);
     const questions = [{ id: 'q1', text: '谁是项目负责人', section_ids: chapters ? ['s1', 's2'] : ['s1'] },
       { id: 'q2', text: '回滚窗口是多久', section_ids: chapters ? ['s3', 's4'] : ['s2'] },
-      ...(missing || recoveryCase === 'two' ? [{ id: 'q3', text: recoveryCase === 'two' ? '演练频率' : '实际案例', section_ids: ['s3'] }] : [])];
+      ...(hasThirdQuestion ? [{ id: 'q3', text: recoveryCase === 'two' ? '演练频率' : '实际案例', section_ids: ['s3'] }] : [])];
     return plain({ goal: query, audience: '后端开发者', deliverable: '研究文章', constraints: [], unknowns: [], preferred_sources: ['所选资料'], questions,
+      ...(formatCase ? { report_format: 'overview' } : {}),
       sections: chapters ? [
         { id: 's1', title: '项目背景', question_ids: ['q1'] }, { id: 's2', title: '负责人', question_ids: ['q1'] },
         { id: 's3', title: '回滚规则', question_ids: ['q2'] }, { id: 's4', title: '资料边界', question_ids: ['q2'] },
       ] : [{ id: 's1', title: '负责人', question_ids: ['q1'] }, { id: 's2', title: '回滚规则', question_ids: ['q2'] },
-        ...(missing || recoveryCase === 'two' ? [{ id: 's3', title: questions[2]!.text, question_ids: ['q3'] }] : [])] });
+        ...(hasThirdQuestion ? [{ id: 's3', title: questions[2]!.text, question_ids: ['q3'] }] : [])] });
   }
   if (payload.purpose === 'research_coverage') {
     if (query.includes('research-review-error') && !failures.has(query)) { failures.add(query); throw new Error('CONTROLLED_RESEARCH_COVERAGE_UNAVAILABLE'); }
@@ -125,6 +128,20 @@ export function researchBusinessModel(payload: any, messages: AgentMessage[], to
   const count = completions.get(query) ?? 0; completions.set(query, count + 1);
   const incomplete = /research-(repair|supplement)/u.test(query) && !count;
   const cite = ids.map(id => `[${id}]`).join(' ');
+  if (formatCase) {
+    const guidance: Record<string, string> = { comparison: '先说明比较对象', overview: '按主题梳理主要发现', checklist: '组织清单' };
+    if (payload.research_brief.report_format !== formatCase || !messages[0]?.content?.includes(guidance[formatCase]!))
+      throw new Error('The draft model did not receive the selected report structure');
+    const owner = `负责人陈青 ${cite}`;
+    const window = `回滚窗口48小时 ${cite}`;
+    const gap = `资料未记录实际案例 ${cite}`;
+    const structure: Record<string, string> = {
+      comparison: `| 维度 | 调研结论 |\n| --- | --- |\n| 负责人 | ${owner} |\n| 回滚窗口 | ${window} |\n| 实际案例 | ${gap} |`,
+      overview: `## 负责人\n\n${owner}\n\n## 回滚窗口\n\n${window}\n\n## 资料缺口\n\n${gap}`,
+      checklist: `- ${owner}\n- ${window}\n- ${gap}`,
+    };
+    return call('propose_new_document', { title: 'Orion 研究文章', markdown: `# 概述\n\n${structure[formatCase]}`, citation_ids: ids });
+  }
   if (query.includes('research-recheck')) return call('propose_new_document', {
     title: 'Orion 研究文章', markdown: `# 概述\n\n负责人为陈青，回滚窗口为96小时。${cite}`, citation_ids: ids,
   });

@@ -46,6 +46,7 @@ import { contentHash, focusResearchBrief, questionsForFailedClaims, researchEvid
   type ResearchBrief, type ResearchReview, type ResearchSupplement } from '../research-writing.js';
 import type { WritingSkillSnapshot } from '../writing-skills.types.js';
 import { RESEARCH_RECOVERY_POLICY } from './graph-policy.js';
+import { RESEARCH_REPORT_FORMAT_VERSION } from '../research-prompts.js';
 
 const RESEARCH_BATCH_CHARS = 2400;
 const SUPPLEMENT_TURNS = 4;
@@ -156,6 +157,7 @@ export class AgentGraphWorkflow {
     const request = await repo.artifact<DocumentAgentDto>(id, "input");
     const v2 = run.graph_version === 'v2';
     const research = v2 && run.payload.policy?.research_writing === true;
+    const reportFormatting = research && run.payload.policy.report_format_version === RESEARCH_REPORT_FORMAT_VERSION;
     const recoveryV2 = research && run.payload.policy.version === RESEARCH_RECOVERY_POLICY.version;
     const correctionLimit = recoveryV2 ? RESEARCH_RECOVERY_POLICY.correction_limit : 1;
     const researchSkill = research ? await repo.artifact<WritingSkillSnapshot>(id, 'selected_skill') : undefined;
@@ -892,7 +894,8 @@ export class AgentGraphWorkflow {
         let brief = await repo.optionalArtifact<ResearchBrief>(id, key);
         if (!brief) {
           brief = await this.research.brief(effective, state.plan!, researchSkill!,
-            (messages, options) => this.runtime.turn(environment(state), messages, [], options));
+            (messages, options) => this.runtime.turn(environment(state), messages, [], options),
+            reportFormatting ? { templateInstructions: b.context.template?.instructions } : undefined);
           await repo.saveArtifact(id, generation, key, brief);
         }
         await repo.saveDelivery(id, generation, { research_brief_key: key, research_workflow: true });

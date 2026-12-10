@@ -7,8 +7,9 @@ import type { DocumentAgentDto } from './document-agent.dto.js';
 import type { WorkerOutput } from './agent-runtime.types.js';
 import type { WritingSkillSnapshot } from './writing-skills.types.js';
 import type { RecoveryDecision } from './evidence-verification.service.js';
-import { RESEARCH_PROMPTS, RESEARCH_PROMPT_VERSION, RESEARCH_RECOVERY_COVERAGE, RESEARCH_RECOVERY_PROMPT_VERSION } from './research-prompts.js';
-import { contentHash, validateBrief, validateResearchReview, type ResearchBrief, type ResearchReview } from './research-writing.js';
+import { RESEARCH_PROMPTS, RESEARCH_PROMPT_VERSION, RESEARCH_RECOVERY_COVERAGE, RESEARCH_RECOVERY_PROMPT_VERSION,
+  RESEARCH_REPORT_BRIEF_PROMPT, RESEARCH_REPORT_FORMAT_VERSION, withResearchReportGuidance } from './research-prompts.js';
+import { contentHash, researchReportFormatSchema, validateBrief, validateResearchReview, type ResearchBrief, type ResearchReview } from './research-writing.js';
 
 export type ResearchTurn = (messages: AgentMessage[], options: any) => Promise<AgentMessage>;
 interface RecoveryFeedback {
@@ -35,20 +36,30 @@ function preserveTarget(original: AgentResult, revised: AgentResult) {
       revised.edits.map(({ id, operation, target }) => ({ id, operation, target })))) throw new Error('修订改变了候选类型或修改目标');
 }
 export class ResearchWritingService {
-  private options(role: string, trace_name: string, maxTokens: number) {
-    return { role, trace_name, maxTokens, json: true, maxAttempts: 1, prompt_version: RESEARCH_PROMPT_VERSION };
+  private options(role: string, trace_name: string, maxTokens: number, prompt_version = RESEARCH_PROMPT_VERSION) {
+    return { role, trace_name, maxTokens, json: true, maxAttempts: 1, prompt_version };
   }
-  async brief(request: DocumentAgentDto, plan: ExecutionPlan, skill: WritingSkillSnapshot, turn: ResearchTurn): Promise<ResearchBrief> {
-    const response = await turn(json('research_brief', RESEARCH_PROMPTS.brief, {
+  async brief(request: DocumentAgentDto, plan: ExecutionPlan, skill: WritingSkillSnapshot, turn: ResearchTurn,
+    formatting?: { templateInstructions?: string }): Promise<ResearchBrief> {
+    const selected = researchReportFormatSchema.safeParse(skill.inputs.report_format);
+    const response = await turn(json('research_brief', formatting ? RESEARCH_REPORT_BRIEF_PROMPT : RESEARCH_PROMPTS.brief, {
       query: request.query, plan, skill: { inputs: skill.inputs, acceptance: skill.skill.acceptance },
       scope: { knowledge_scope: request.knowledge_scope, references: request.references.map(({ id, title }) => ({ id, title })), allow_web: request.allow_web },
-    }), this.options('plan', 'research_brief', 3000));
-    return validateBrief(parseModelJson(response.content ?? ''));
+      ...(formatting ? { selected_report_format: selected.data, template_instructions: formatting.templateInstructions } : {}),
+    }), this.options('plan', 'research_brief', 3000, formatting ? RESEARCH_REPORT_FORMAT_VERSION : undefined));
+    const value = parseModelJson(response.content ?? '');
+    if (!formatting) return validateBrief(value);
+    const inferred = researchReportFormatSchema.safeParse(value?.report_format);
+    return validateBrief({ ...value, report_format: selected.data ?? inferred.data ?? 'overview' });
   }
   async review(brief: ResearchBrief, candidate: WorkerOutput, dependencies: Record<string, WorkerOutput>, version: number,
     canResearch: boolean, turn: ResearchTurn, feedback?: RecoveryFeedback): Promise<ResearchReview> {
     try {
-      const response = await turn(json('research_coverage', feedback ? RESEARCH_RECOVERY_COVERAGE : RESEARCH_PROMPTS.coverage, {
+      const coveragePrompt = feedback ? RESEARCH_RECOVERY_COVERAGE : RESEARCH_PROMPTS.coverage;
+      const coverageVersion = feedback ? RESEARCH_RECOVERY_PROMPT_VERSION : RESEARCH_PROMPT_VERSION;
+      const prompt = brief.report_format ? withResearchReportGuidance(coveragePrompt, brief.report_format) +
+        '检查文稿是否满足上述组织要求。结构实质影响阅读或违反用户明确要求时选择 repair，无需要求固定标题。' : coveragePrompt;
+      const response = await turn(json('research_coverage', prompt, {
         brief, candidate: candidate.result, candidate_version: version, can_research: canResearch,
         evidence: candidate.evidence.map(([id, content]) => ({ id, content })),
         research_notes: Object.fromEntries(Object.entries(dependencies).map(([id, output]) => [id, output.research_notes ?? output.handoff])),
@@ -57,17 +68,17 @@ export class ResearchWritingService {
           items: feedback.previous.items.filter(item => item.status !== 'covered')
             .map(({ question_id, status, reason, gap_declared }) => ({ question_id, status, reason, gap_declared })),
         } } : {}),
-      }), { ...this.options('coverage', 'research_coverage', 4000),
-        ...(feedback ? { prompt_version: RESEARCH_RECOVERY_PROMPT_VERSION } : {}) });
+      }), this.options('coverage', 'research_coverage', 4000,
+        brief.report_format ? `${coverageVersion}+${RESEARCH_REPORT_FORMAT_VERSION}` : coverageVersion));
       return validateResearchReview(parseModelJson(response.content ?? ''), brief, candidate.result, version, candidate.citations.map(c => c.id), Boolean(feedback));
     } catch (error) { this.unavailable(error); }
   }
   async repair(request: DocumentAgentDto, brief: ResearchBrief, candidate: WorkerOutput, report: unknown, turn: ResearchTurn): Promise<AgentResult> {
     try {
-      const response = await turn(json('research_repair', RESEARCH_PROMPTS.repair, {
+      const response = await turn(json('research_repair', withResearchReportGuidance(RESEARCH_PROMPTS.repair, brief.report_format), {
         query: request.query, brief, candidate: candidate.result, quality_report: report,
         evidence: candidate.evidence.map(([id, content]) => ({ id, content })),
-      }), this.options('writer', 'research_repair', 6000));
+      }), this.options('writer', 'research_repair', 6000, brief.report_format ? RESEARCH_REPORT_FORMAT_VERSION : undefined));
       const revised = validateAgentResult(parseModelJson(response.content ?? ''), request, new Set(candidate.citations.map(c => c.id)));
       const original = candidate.result;
       preserveTarget(original, revised);
@@ -81,6 +92,7 @@ export class ResearchWritingService {
     emit: (event: string, value: Record<string, any>) => void; signal: AbortSignal }): Promise<WorkerOutput> {
     const { request, skill, brief, candidate, turn, load, save, emit, signal } = input;
     if (!researchChapterCount(request, skill, brief, candidate.result)) return candidate;
+    const promptVersion = brief.report_format ? RESEARCH_REPORT_FORMAT_VERSION : RESEARCH_PROMPT_VERSION;
     const available = new Set(candidate.citations.map(c => c.id));
     const chapters: Array<{ title: string; markdown: string; citation_ids: string[] }> = [];
     for (const section of brief.sections) {
@@ -90,15 +102,15 @@ export class ResearchWritingService {
       const sources = related.size ? candidate.evidence.filter(([id]) => related.has(id)) : candidate.evidence;
       const evidence = (input.preview ? input.preview(sources, `${section.title}\n${brief.questions.filter(q => section.question_ids.includes(q.id)).map(q => q.text).join('\n')}`) : sources)
         .map(([id, content]) => ({ id, content }));
-      const fingerprint = contentHash({ brief, section, evidence, prompt: RESEARCH_PROMPT_VERSION });
+      const fingerprint = contentHash({ brief, section, evidence, prompt: promptVersion });
       const key = `research:chapter:${section.id}:${fingerprint}`;
       let chapter = await load(key);
       if (!chapter) {
         emit('research_section', { section_id: section.id, title: section.title, status: 'writing' });
-        const result = await turn(json('research_section', RESEARCH_PROMPTS.section, { brief, section,
+        const result = await turn(json('research_section', withResearchReportGuidance(RESEARCH_PROMPTS.section, brief.report_format), { brief, section,
           evidence: evidence.map(e => ({ ...e, content: e.content })),
           notes,
-        }), this.options('writer', 'research_section', 4000));
+        }), this.options('writer', 'research_section', 4000, promptVersion));
         chapter = { ...artifactSchema.parse(parseModelJson(result.content ?? '')), title: section.title };
         if (chapter.citation_ids.some((id: string) => !available.has(id))) throw new Error('章节引用未交付的证据');
         signal.throwIfAborted(); await save(key, chapter);
@@ -106,8 +118,8 @@ export class ResearchWritingService {
       emit('research_section', { section_id: section.id, title: section.title, status: 'done' });
       chapters.push(chapter);
     }
-    const result = await turn(json('research_integrate', RESEARCH_PROMPTS.integrate, { brief, chapters, candidate: candidate.result }),
-      this.options('writer', 'research_integrate', 8000));
+    const result = await turn(json('research_integrate', withResearchReportGuidance(RESEARCH_PROMPTS.integrate, brief.report_format),
+      { brief, chapters, candidate: candidate.result }), this.options('writer', 'research_integrate', 8000, promptVersion));
     const value = parseModelJson(result.content ?? '');
     let revised: AgentResult;
     if (candidate.result.kind === 'document') {

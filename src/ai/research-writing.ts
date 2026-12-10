@@ -4,14 +4,17 @@ import type { AgentResult, AgentCitation } from './document-agent.types.js';
 import type { WorkerHandoff } from './agent-handoff.js';
 import type { WorkerOutput } from './agent-runtime.types.js';
 import type { VerificationReport } from './evidence-verification.service.js';
+import { RESEARCH_REPORT_FORMATS } from './research-prompts.js';
 
 const id = z.string().min(1).max(160);
 const text = z.string().trim().min(1).max(4000);
+export const researchReportFormatSchema = z.enum(RESEARCH_REPORT_FORMATS);
 export const briefSchema = z.object({
   goal: text, audience: z.string().max(2000), deliverable: text,
   constraints: z.array(text).max(30), unknowns: z.array(text).max(20), preferred_sources: z.array(text).max(20),
   questions: z.array(z.object({ id, text, section_ids: z.array(id).min(1).max(12) }).strict()).min(1).max(20),
   sections: z.array(z.object({ id, title: text, question_ids: z.array(id).min(1).max(20) }).strict()).min(1).max(12),
+  report_format: researchReportFormatSchema.optional(),
 }).strict();
 export type ResearchBrief = z.infer<typeof briefSchema>;
 export function validateBrief(value: unknown): ResearchBrief {

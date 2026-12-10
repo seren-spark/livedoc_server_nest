@@ -4,6 +4,8 @@
 
 在文档助手的写作流程中显式选用“研究型写作”，选择知识库或附加资料，再提交写作要求。支持独立文稿和当前文档建议；正文仍由用户预览采纳。Plan 模式和明确要求先确认计划的任务沿用原确认入口，其他 Agent 请求不额外增加确认。
 
+「报告结构」可选对比报告、调研综述或清单报告，默认由研究简报自动选择。 [调研报告结构](research-report-structure-change.md)
+
 先生成研究简报，将必答问题关联到章节；Worker 返回短交接及独立研究明细。每个 Researcher 最多搜索三次、最多八轮调用。后续搜索绑定 question_id 和 gap_reason；重复查询、连续两次无新证据或额度不足时停止。首次空结果允许换查询。最终一轮用于提交发现、冲突和缺口。
 
 要求覆盖审查与事实核验分开：事实有依据但遗漏一个问题仍需处理。已有资料漏写时修订，缺资料时定向补查，错误步骤按依赖失效重跑，必要条件不明时澄清。默认策略共用一次纠错和一次补查，详见[新版试用](#研究闭环试用)。修改后重新审查覆盖和事实。资料仍不足可以交付明确说明缺口的部分草稿；技术性核验故障进入可恢复中断，不交付未完成核验的候选。
@@ -91,5 +93,5 @@ npm run eval:research-writing -- --research-recovery-v2 --out evals/results/rese
 | --- | --- |
 | [P0 研究闭环与真实模型验证](research-recovery-change.md) | 闭环已实现，受控对照已通过，真实模型验证待完成 |
 | [P1 多页证据筛选和摘要](research-web-navigation-change.md) | 已实现并通过受控验收 |
-| [P2 调研报告结构](research-report-structure-change.md) | 待实现 |
+| [P2 调研报告结构](research-report-structure-change.md) | 已实现并通过受控验收 |
 | [P3 补查过程可见性](research-supplement-visibility-change.md) | 待实现 |

@@ -5,6 +5,7 @@ export interface SkillParameter {
   name: string;
   label: string;
   required: boolean;
+  options?: { value: string; label: string }[];
 }
 
 export interface WritingSkillDefinition {

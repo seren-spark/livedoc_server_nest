@@ -20,6 +20,50 @@ const coverage = () => ({ candidate_version: 0, items: [
 ], recovery: { action: 'none', instruction: '' } });
 
 describe('research writing boundaries', () => {
+  test.each([
+    ['comparison', 'checklist', 'comparison'],
+    [undefined, 'checklist', 'checklist'],
+    [undefined, 'custom', 'custom'],
+    [undefined, 'unknown', 'overview'],
+  ])('resolves an explicit report format or infers it in the existing briefing request (%s, %s)', async (selected, inferred, expected) => {
+    const inputs: Record<string, string> = selected ? { report_format: selected } : {};
+    const skill = { skill: BUILTIN_WRITING_SKILLS[0]!, inputs };
+    const plan = { goal: brief.goal, outline: ['用户指定章节'], constraints: [], steps: skill.skill.steps };
+    const turn = jest.fn(async (messages: any[], options: any) => {
+      expect(messages[0].content).toContain('report_format');
+      expect(JSON.parse(messages[1].content)).toMatchObject({ plan, template_instructions: '使用用户指定栏目' });
+      expect(JSON.parse(messages[1].content).selected_report_format).toBe(selected);
+      expect(options.prompt_version).toBe('research-report-format-1');
+      return { role: 'assistant' as const, content: JSON.stringify({ ...brief, report_format: inferred }) };
+    });
+    await expect(new ResearchWritingService().brief(request('agent'), plan, skill, turn,
+      { templateInstructions: '使用用户指定栏目' })).resolves.toMatchObject({ report_format: expected, questions: brief.questions });
+    expect(turn).toHaveBeenCalledTimes(1);
+  });
+
+  test('retains report guidance through chapter writing, integration, review and repair', async () => {
+    const service = new ResearchWritingService();
+    const selected = { ...brief, report_format: 'comparison' as const };
+    const input = { ...request('agent'), output_target: 'new_document' as const };
+    input.editor_snapshot.selection.text = '';
+    const turn = jest.fn(async (messages: any[], options: any) => {
+      const payload = JSON.parse(messages[1].content);
+      expect(messages[0].content).toContain('先说明比较对象');
+      expect(payload.brief.report_format).toBe('comparison');
+      expect(options.prompt_version).toContain('research-report-format-1');
+      const response = payload.purpose === 'research_coverage' ? coverage()
+        : payload.purpose === 'research_repair' ? { ...payload.candidate, markdown: '口径与差异 [e1]' }
+          : { markdown: '比较口径 [e1]', citation_ids: ['e1'] };
+      return { role: 'assistant' as const, content: JSON.stringify(response) };
+    });
+    const integrated = await service.chapters({ request: input, brief: selected, candidate, turn,
+      skill: { skill: BUILTIN_WRITING_SKILLS[0]!, inputs: { length: '4000' } },
+      load: async () => null, save: async () => {}, emit: () => {}, signal: new AbortController().signal });
+    expect(integrated.result).toMatchObject({ kind: 'document', citation_ids: ['e1'] });
+    await expect(service.review(selected, candidate, {}, 0, false, turn)).resolves.toMatchObject({ deliverable: true });
+    await expect(service.repair(input, selected, candidate, {}, turn)).resolves.toMatchObject({ kind: 'document', document_id: 'candidate', citation_ids: ['e1'] });
+    expect(turn).toHaveBeenCalledTimes(5);
+  });
   test('long final drafts verify every paragraph in bounded batches and merge unique claim identities', async () => {
     const markdown = Array.from({ length: 6 }, () => `${'原理、条件与限制保持原意。'.repeat(80)} [e1]`).join('\n\n');
     let calls = 0;

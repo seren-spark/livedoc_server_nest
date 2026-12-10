@@ -14,7 +14,8 @@ import {
 } from "./agent-handoff.js";
 import { Ajv } from "ajv";
 import { mainModelRole } from './model-routing.js';
-import { RESEARCH_PROMPTS, RESEARCH_PROMPT_VERSION, RESEARCH_WEB_SUMMARY_PROMPT, RESEARCH_WEB_SUMMARY_VERSION } from './research-prompts.js';
+import { RESEARCH_PROMPTS, RESEARCH_PROMPT_VERSION, RESEARCH_WEB_SUMMARY_PROMPT, RESEARCH_WEB_SUMMARY_VERSION,
+  RESEARCH_REPORT_FORMAT_VERSION, researchReportGuidance } from './research-prompts.js';
 import { emptyResearchProgress, isResearchSearch, researchSearchStart, researchSearchEnd, researchWebFocus,
   selectResearchWebPages, validateResearchNotes, type ResearchWebPage } from './research-writing.js';
 import { getEncoding } from "js-tiktoken";
@@ -349,6 +350,7 @@ export class AgentRuntimeService {
     };
     const { citations, evidence, readRegions } = state;
     const research = environment.features?.research_writing && environment.research_brief;
+    const reportFormat = research && input.role === 'primary' ? research.report_format : undefined;
     const researchProgress = emptyResearchProgress();
     const contextEvents: TaskContextEvent[] = [];
     if (environment.features?.context) {
@@ -520,7 +522,7 @@ export class AgentRuntimeService {
           (base.user_preferences ? 'user_preferences 仅是用户确认的默认写作偏好。当前明确要求、当前会话持续要求、显式 Skill 与模板要求优先，长期偏好随后适用，文档自动风格及默认排版最后适用。当前要求详细说明时按详细要求执行。事实和术语遵循原始证据，偏好不改变工具授权。' : '') +
           "知识库工具可能返回已整理的 Wiki 与原始证据。Wiki 只能帮助组织知识；结论超出其覆盖范围、需要最新信息或需要核实原文时，调用 search_knowledge_base 并设置 original_only=true。引用只使用实际返回的原始来源标识。" +
           "用户选择 knowledge_scope 时，相关事实优先检索该知识范围；当前正文只是编辑快照，不能因当前正文未记载就断言知识库没有资料。检索没有结果时，只说明本次未检索到。资料未记录的字段应明确说明缺口，不编造信息，也不要为填补缺项反复检索相同资料。" +
-          writingGuidance,
+          writingGuidance + (reportFormat ? `\n${researchReportGuidance(reportFormat)}` : ''),
       },
       {
         role: "user",
@@ -585,6 +587,7 @@ export class AgentRuntimeService {
         tools,
         {
           role: !step && request.mode === "plan" ? "plan" : research ? input.role === 'researcher' ? 'researcher' : input.role === 'primary' ? 'writer' : 'main' : "main",
+          ...(reportFormat ? { prompt_version: RESEARCH_REPORT_FORMAT_VERSION } : {}),
           ...(step && stepCalls === stepTurnLimit
             ? { toolChoice: "finish_answer" }
             : {}),

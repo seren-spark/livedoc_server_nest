@@ -65,7 +65,7 @@ if (enhancements) {
 
 for (const item of cases) assert(item.id && item.query && Array.isArray(item.required));
 const matchingCases = cases.filter((item) => (!real || item.real) &&
-  (!researchBaseline || !item.scenario.startsWith('recovery_') && item.scenario !== 'recheck') &&
+  (!researchBaseline || !/^(recovery_|format_|recheck$)/u.test(item.scenario)) &&
   (!features || features.includes(item.feature ?? '')) &&
   (!args.includes('--case') || option('--case')!.split(',').includes(item.id)));
 if (enhancements) assert(matchingCases.length > 0, 'No matching enhancement cases');
@@ -569,7 +569,8 @@ async function evaluate() {
           const selected = await http('GET', `/ai/skills/${skillId}`, token);
           assert.equal(selected.status, 200, JSON.stringify(selected.data));
           input.skill_id = skillId; input.skill_revision = selected.data.revision;
-          input.skill_inputs = { audience: '后端开发者', ...(researchBaseline ? {} : { length: item.scenario === 'chapters' ? '4000' : '1500' }) };
+          input.skill_inputs = { audience: '后端开发者', ...(researchBaseline ? {} : { length: item.scenario === 'chapters' ? '4000' : '1500' }),
+            ...(item.scenario.startsWith('format_') ? { report_format: item.scenario.slice('format_'.length) } : {}) };
         }
         if (enhancements && item.feature === 'context') {
           const opening = 'Orion 的负责人为陈青。回滚窗口为48小时。重试代码如下。\n\n```ts\nconst retry = 3;\n```\n\n';
@@ -1161,6 +1162,19 @@ async function evaluate() {
             assert(progress.every((frame: any) => frame.data.searches <= 3), 'Researcher exceeded hard search limit');
             assert.equal(final.inspection.run.payload.policy.version, researchRecoveryV2 ? 'agent-v2-research-2' : 'agent-v2-research-1');
             assert.equal(final.inspection.run.payload.policy.web_summary_version, 'research-web-summary-2');
+            assert.equal(final.inspection.run.payload.policy.report_format_version, 'research-report-format-1');
+            if (item.scenario.startsWith('format_')) {
+              const format = item.scenario.slice('format_'.length);
+              const markers: Record<string, string> = { comparison: '| 维度 | 调研结论 |', overview: '## 资料缺口', checklist: '- 负责人陈青' };
+              assert.equal(details.data.brief.report_format, format);
+              assert(delivery.result.markdown.includes(markers[format]!), 'Report structure was lost before delivery');
+              assert.equal(details.data.coverage.completeness, 'partial');
+              assert(details.data.coverage.items.find((question: any) => question.question_id === 'q3')?.gap_declared);
+              assert(delivery.result.citation_ids.length > 0);
+              assert(final.inspection.run.payload.traces.some((span: any) => span.name === 'writer' &&
+                span.attributes?.prompt_version === 'research-report-format-1'));
+              row.checks.push({ name: 'research_report_structure_preserves_evidence_and_disclosed_gap', passed: true });
+            }
             const events = row.attempts.flatMap((attempt: any) => attempt.events ?? []);
             const supplements = new Set<string>(events.filter((frame: any) => frame.event === 'step' && frame.data.status === 'done' &&
               /^verification_research_|^supplement_*$/u.test(frame.data.id)).map((frame: any) => frame.data.id));

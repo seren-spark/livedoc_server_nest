@@ -7,6 +7,7 @@ import { WorkspaceService } from '../workspace/workspace.service.js';
 import { DOCUMENT_AGENT_TOOLS } from './document-agent-tools.service.js';
 import { PERSONAL_WEB_TOOLS } from './agent-settings.service.js';
 import { validatePlan } from './document-agent.validation.js';
+import { RESEARCH_REPORT_OPTIONS } from './research-prompts.js';
 import type { ExecutionPlan } from './document-agent.types.js';
 import type {
   SaveWritingSkillInput, SkillMetadata, SkillSelection, WritingSkill, WritingSkillDefinition, WritingSkillSnapshot,
@@ -22,7 +23,12 @@ const inputSchema = {
     parameters: { type: 'array', maxItems: 8, items: {
       type: 'object', additionalProperties: false, required: ['name', 'label', 'required'],
       properties: { name: { type: 'string', pattern: '^[a-z][a-z0-9_]{0,31}$' },
-        label: { type: 'string', minLength: 1, maxLength: 100 }, required: { type: 'boolean' } },
+        label: { type: 'string', minLength: 1, maxLength: 100 }, required: { type: 'boolean' },
+        options: { type: 'array', minItems: 1, maxItems: 12, items: {
+          type: 'object', additionalProperties: false, required: ['value', 'label'],
+          properties: { value: { type: 'string', minLength: 1, maxLength: 64 }, label: { type: 'string', minLength: 1, maxLength: 100 } },
+        } },
+      },
     } },
     steps: { type: 'array', minItems: 1, maxItems: 5, items: {
       type: 'object', additionalProperties: false, required: ['id', 'description', 'depends_on', 'capability'],
@@ -50,9 +56,13 @@ const builtinTools = [
 
 export const BUILTIN_WRITING_SKILLS: readonly WritingSkill[] = [
   {
-    skill_id: 'builtin-research-writing', revision: 1, builtin: true, enabled: true, workflow: 'research_writing',
+    skill_id: 'builtin-research-writing', revision: 2, builtin: true, enabled: true, workflow: 'research_writing',
     name: '研究型写作', description: '先拆解必答问题，再按缺口研究，核验事实与要求覆盖后生成可采纳草稿。',
-    parameters: [{ name: 'audience', label: '目标读者', required: false }, { name: 'length', label: '目标字数', required: false }],
+    parameters: [
+      { name: 'audience', label: '目标读者', required: false },
+      { name: 'length', label: '目标字数', required: false },
+      { name: 'report_format', label: '报告结构', required: false, options: [...RESEARCH_REPORT_OPTIONS] },
+    ],
     steps: [
       { id: 'read_sources', capability: 'read', description: '读取当前文档与所选资料，整理已有依据和边界。', depends_on: [] },
       { id: 'research_questions', capability: 'search', description: '按照研究简报逐问题收集证据，根据未解决缺口定向继续搜索，保留冲突与资料不足。', depends_on: ['read_sources'] },
@@ -182,6 +192,10 @@ export class WritingSkillsService {
       Object.values(inputs).join('').length > 8000 ||
       skill.parameters.some((parameter) => parameter.required && !inputs[parameter.name]?.trim()))
       throw new BadRequestException('Skill 输入缺少必填项或包含无效参数');
+    for (const { name, label, options } of skill.parameters) {
+      if (options && inputs[name]?.trim() && !options.some(option => option.value === inputs[name]))
+        throw new BadRequestException(`请选择有效的${label}`);
+    }
     const templateId = selection.template_id ?? skill.template_id;
     const template = templateId ? await this.workspace.getTemplate(context, templateId) : undefined;
     return structuredClone({ skill, inputs, ...(template ? { template } : {}) });
@@ -201,6 +215,11 @@ export class WritingSkillsService {
     if (new Set(names).size !== names.length || names.some((name) => ['constructor', 'prototype'].includes(name)) ||
       definition.parameters.some((parameter) => !parameter.label.trim()))
       throw new BadRequestException('Skill 参数名称重复或无效');
+    for (const { options } of definition.parameters) {
+      if (options && (new Set(options.map(option => option.value)).size !== options.length ||
+        options.some(option => !option.value.trim() || option.value !== option.value.trim() || !option.label.trim())))
+        throw new BadRequestException('Skill 参数选项重复或无效');
+    }
     if (definition.allowed_tools.some((name) => !this.toolNames.has(name))) throw new BadRequestException('Skill 包含未注册的工具名');
     validatePlan({ goal: definition.name, outline: [], constraints: definition.acceptance, steps: definition.steps });
     for (const step of definition.steps) {

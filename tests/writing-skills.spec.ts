@@ -38,7 +38,7 @@ describe('writing skill lifecycle and snapshots', () => {
     const { service, getTemplate } = setup();
     const metadata = await service.list(alice);
     expect(metadata).toHaveLength(BUILTIN_WRITING_SKILLS.length);
-    expect(metadata[0]).toMatchObject({ builtin: true, revision: 1, enabled: true });
+    expect(metadata[0]).toMatchObject({ builtin: true, revision: BUILTIN_WRITING_SKILLS[0]!.revision, enabled: true });
     for (const row of metadata) {
       expect(row).not.toHaveProperty('steps');
       expect(row).not.toHaveProperty('allowed_tools');
@@ -53,13 +53,33 @@ describe('writing skill lifecycle and snapshots', () => {
 
   test.each(BUILTIN_WRITING_SKILLS)('maps $name into a bounded DAG with original acceptance rules', async (builtin) => {
     const { service } = setup();
-    const snapshot = await service.snapshot(alice, { skill_id: builtin.skill_id, skill_revision: 1 });
+    const snapshot = await service.snapshot(alice, { skill_id: builtin.skill_id, skill_revision: builtin.revision });
     const plan = service.toPlan(snapshot, '按当前用户要求写作');
     expect(plan.goal).toBe('按当前用户要求写作');
     expect(plan.steps).toHaveLength(builtin.steps.length);
     expect(plan.steps.length).toBeLessThanOrEqual(5);
     expect(plan.constraints).toEqual(builtin.acceptance);
     expect(JSON.stringify(plan)).not.toContain('{{');
+  });
+
+  test('publishes optional report choices, validates selections and preserves choices in a copied skill', async () => {
+    const { service } = setup();
+    const original = await service.get(alice, 'builtin-research-writing');
+    const format = original.parameters.find(parameter => parameter.name === 'report_format')!;
+    expect(format.required).toBe(false);
+    expect(format.options?.map(option => option.value)).toEqual(['comparison', 'overview', 'checklist']);
+    const selection = { skill_id: original.skill_id, skill_revision: original.revision };
+    await expect(service.snapshot(alice, selection)).resolves.toMatchObject({ inputs: {} });
+    await expect(service.snapshot(alice, { ...selection, skill_inputs: { report_format: 'comparison' } }))
+      .resolves.toMatchObject({ inputs: { report_format: 'comparison' } });
+    await expect(service.snapshot(alice, { ...selection, skill_inputs: { report_format: 'unknown' } }))
+      .rejects.toMatchObject({ status: 400 });
+    const { skill_id: _id, revision: _revision, builtin: _builtin, ...custom } = original;
+    const copied = await service.save(alice, { ...custom, name: '研究写作副本' });
+    await expect(service.snapshot(alice, { skill_id: copied.skill_id, skill_inputs: { report_format: 'checklist' } }))
+      .resolves.toMatchObject({ inputs: { report_format: 'checklist' } });
+    await expect(service.save(alice, { ...custom, parameters: [{ ...format, options: [format.options![0]!, format.options![0]!] }] }))
+      .rejects.toMatchObject({ status: 400 });
   });
 
   test('creates, updates and deletes a private skill with owner and space isolation', async () => {

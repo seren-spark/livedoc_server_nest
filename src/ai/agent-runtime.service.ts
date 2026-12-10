@@ -14,8 +14,9 @@ import {
 } from "./agent-handoff.js";
 import { Ajv } from "ajv";
 import { mainModelRole } from './model-routing.js';
-import { RESEARCH_PROMPTS, RESEARCH_PROMPT_VERSION } from './research-prompts.js';
-import { emptyResearchProgress, isResearchSearch, researchSearchStart, researchSearchEnd, validateResearchNotes } from './research-writing.js';
+import { RESEARCH_PROMPTS, RESEARCH_PROMPT_VERSION, RESEARCH_WEB_SUMMARY_PROMPT, RESEARCH_WEB_SUMMARY_VERSION } from './research-prompts.js';
+import { emptyResearchProgress, isResearchSearch, researchSearchStart, researchSearchEnd, researchWebFocus,
+  selectResearchWebPages, validateResearchNotes, type ResearchWebPage } from './research-writing.js';
 import { getEncoding } from "js-tiktoken";
 import { AppConfig } from "../config/app-config.js";
 import { ContextCompressorService } from '../retrieval/context-compressor.service.js';
@@ -186,7 +187,7 @@ export class AgentRuntimeService {
       signal,
       AbortSignal.timeout(stageSeconds * 1000),
     ]);
-    const finalization = environment.task_id === "primary" || options.finalization;
+    const finalization = options.finalization ?? (environment.task_id === "primary");
     const limits = {
       tokens: this.config.agentMaxTotalTokens,
       requests: this.config.agentMaxModelRequests - (finalization ? 0
@@ -273,6 +274,48 @@ export class AgentRuntimeService {
         }
         if (!fallback && !failure.retryable) throw error;
         await delay(500, undefined, { signal: stageSignal });
+      }
+    }
+  }
+
+  private async summarizeResearchWebPages(environment: WorkerEnvironment, usage: AgentUsage, value: { results: ResearchWebPage[] },
+    question: string, resultTokenLimit: number): Promise<void> {
+    const fits = () => this.tokenizer.encode(JSON.stringify(value)).length <= resultTokenLimit;
+    const pages = selectResearchWebPages(value.results, question);
+    if (!pages.length || !fits()) return;
+    const summaries = new Map<string, string | undefined>();
+    let failure: ResearchWebPage['summary_status'] = 'incomplete';
+    try {
+      const response = await this.turn(environment, [
+        { role: 'system', content: RESEARCH_WEB_SUMMARY_PROMPT },
+        { role: 'user', content: JSON.stringify({ question,
+          pages: pages.map(({ citation_id, title, excerpts }) => ({ citation_id, title, excerpts })) }) },
+      ], [], { role: 'web_summary', json: true, maxTokens: pages.length === 1 ? 500 : 850, maxAttempts: 1,
+        trace_name: 'web_summary', prompt_version: RESEARCH_WEB_SUMMARY_VERSION, finalization: false }, usage);
+      const parsed = parseModelJson(response.content ?? '');
+      const selected = new Set(pages.map(page => page.citation_id));
+      if (Array.isArray(parsed?.summaries)) {
+        for (const item of parsed.summaries) {
+          if (!selected.has(item?.citation_id)) continue;
+          const summary = typeof item.summary === 'string' ? item.summary.trim() : '';
+          summaries.set(item.citation_id, !summaries.has(item.citation_id) && summary && summary.length <= 600 ? summary : undefined);
+        }
+      }
+    } catch (error) {
+      environment.signal.throwIfAborted();
+      if (error instanceof AgentExecutionError && error.code === 'AGENT_BUDGET_EXCEEDED') failure = 'budget_skipped';
+    }
+    for (const page of pages) {
+      const summary = summaries.get(page.citation_id);
+      if (summary) {
+        page.summary = summary;
+        page.summary_kind = 'navigation_only';
+      } else page.summary_status = failure;
+      // Navigation metadata must not make the original tool result too large to return.
+      if (!fits()) {
+        delete page.summary;
+        delete page.summary_kind;
+        delete page.summary_status;
       }
     }
   }
@@ -779,9 +822,13 @@ export class AgentRuntimeService {
           toolSignal,
         );
         signal.throwIfAborted();
+        const resultTokenLimit = Math.min(10000, this.config.llmContextWindow / 2);
         if (research && name.startsWith('personal_tavily_')) {
-          const page = (value as any)?.results?.[0];
-          if (page?.total_length > 5000 && page.content) {
+          const web = value as { results: ResearchWebPage[] };
+          const page = web.results[0];
+          if (environment.features?.web_summary_version === RESEARCH_WEB_SUMMARY_VERSION) {
+            await this.summarizeResearchWebPages(environment, localUsage, web, researchWebFocus(research, args, request.query), resultTokenLimit);
+          } else if ((page?.total_length ?? 0) > 5000 && page?.content) {
             try {
               const summary = await this.turn(environment, [
                 { role: 'system', content: RESEARCH_PROMPTS.web_summary },
@@ -807,10 +854,7 @@ export class AgentRuntimeService {
               "knowledge_layer" in item &&
               item.knowledge_layer === "wiki",
           );
-        if (
-          this.tokenizer.encode(serialized).length >
-          Math.min(10000, this.config.llmContextWindow / 2)
-        )
+        if (this.tokenizer.encode(serialized).length > resultTokenLimit)
           throw new Error("工具结果超过上下文预算，请缩小读取范围");
         if (name === 'read_task_evidence') {
           const page = value as { citation_id: string; offset: number; next_offset: number | null };

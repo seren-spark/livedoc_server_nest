@@ -1,5 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
-import { graphFingerprint, RESEARCH_POLICY, RESEARCH_RECOVERY_POLICY, supportedPolicy, V2_POLICY } from '../src/ai/graph/graph-policy.js';
+import { graphFingerprint, RESEARCH_POLICY, RESEARCH_RECOVERY_POLICY, RESEARCH_RECOVERY_WEB_POLICY, RESEARCH_WEB_POLICY,
+  supportedPolicy, V2_POLICY } from '../src/ai/graph/graph-policy.js';
 
 describe('persisted graph policy compatibility', () => {
   test('v1 retains its existing base fingerprint', () => {
@@ -21,5 +22,15 @@ describe('persisted graph policy compatibility', () => {
     const updated = graphFingerprint('original', 'v2', RESEARCH_RECOVERY_POLICY);
     expect(graphFingerprint('original', 'v2', reordered)).toBe(updated);
     expect(graphFingerprint('original', 'v2', RESEARCH_POLICY)).not.toBe(updated);
+  });
+
+  test('versions web navigation independently and still accepts the saved original policies', () => {
+    for (const [before, after] of [[RESEARCH_POLICY, RESEARCH_WEB_POLICY], [RESEARCH_RECOVERY_POLICY, RESEARCH_RECOVERY_WEB_POLICY]]) {
+      expect(supportedPolicy(before)).toBe(true);
+      expect(supportedPolicy(after)).toBe(true);
+      expect(supportedPolicy({ ...after, web_summary_version: 'unknown' })).toBe(false);
+      expect(graphFingerprint('original', 'v2', before)).not.toBe(graphFingerprint('original', 'v2', after));
+      expect(after?.version).toBe(before?.version);
+    }
   });
 });

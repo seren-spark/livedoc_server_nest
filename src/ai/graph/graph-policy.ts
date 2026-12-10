@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { RESEARCH_WEB_SUMMARY_VERSION } from '../research-prompts.js';
 
 export const V2_POLICY = Object.freeze({
   version: 'agent-v2-policy-1',
@@ -16,7 +17,10 @@ export const RESEARCH_POLICY = Object.freeze({ ...V2_POLICY, version: 'agent-v2-
 export const RESEARCH_RECOVERY_POLICY = Object.freeze({ ...RESEARCH_POLICY, version: 'agent-v2-research-2',
   correction_limit: 2, supplement_limit: 2, prompt_version: 'research-writing-2' });
 
-const policies = [V2_POLICY, RESEARCH_POLICY, RESEARCH_RECOVERY_POLICY];
+export const RESEARCH_WEB_POLICY = Object.freeze({ ...RESEARCH_POLICY, web_summary_version: RESEARCH_WEB_SUMMARY_VERSION });
+export const RESEARCH_RECOVERY_WEB_POLICY = Object.freeze({ ...RESEARCH_RECOVERY_POLICY, web_summary_version: RESEARCH_WEB_SUMMARY_VERSION });
+
+const policies = [V2_POLICY, RESEARCH_POLICY, RESEARCH_RECOVERY_POLICY, RESEARCH_WEB_POLICY, RESEARCH_RECOVERY_WEB_POLICY];
 
 export function supportedPolicy(policy: any): boolean {
   return policies.some(candidate => isDeepStrictEqual(candidate, policy));

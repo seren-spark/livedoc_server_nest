@@ -11,7 +11,8 @@ import {
   type WikiCoverageResult,
 } from "../wiki/wiki.types.js";
 import { createHash } from "node:crypto";
-import { sourceExcerpts, contentHash, isResearchSearch } from './research-writing.js';
+import { sourceExcerpts, contentHash, isResearchSearch, researchWebFocus } from './research-writing.js';
+import { RESEARCH_WEB_SUMMARY_VERSION } from './research-prompts.js';
 import { getEncoding } from "js-tiktoken";
 import { AppConfig } from "../config/app-config.js";
 import { DocumentsService } from "../documents/documents.service.js";
@@ -859,12 +860,15 @@ export class DocumentAgentToolsService {
           signal,
           input.environment.features?.research_writing === true,
         );
+        const focus = input.environment.features?.web_summary_version === RESEARCH_WEB_SUMMARY_VERSION
+          ? researchWebFocus(input.environment.research_brief, args, request.query)
+          : `${request.query}\n${args.gap_reason ?? ''}\n${args.query ?? ''}`;
         return {
           results: results.map(
             (r: { title: string; url: string; content: string; raw_content?: string }, i: number) => {
               const research = input.environment.features?.research_writing;
               const raw = r.raw_content ?? (name === 'personal_tavily_extract' ? r.content : undefined);
-              const excerpts = research && raw ? sourceExcerpts(raw, `${request.query}\n${args.gap_reason ?? ''}\n${args.query ?? ''}`, Math.max(1000, Math.floor(5000 / results.length))) : undefined;
+              const excerpts = research && raw ? sourceExcerpts(raw, focus, Math.max(1000, Math.floor(5000 / results.length))) : undefined;
               const content = excerpts ? excerpts.map(e => e.text).join('\n\n') : r.content;
               const citation_id = addCitation({
                 id: `web-${callId}-${i}`,

@@ -175,10 +175,58 @@ export function questionsForFailedClaims(report: VerificationReport, coverage: R
 }
 
 export interface WebSourceSnapshot { content: string; hash: string; fetched_at: string; complete: boolean }
-export function sourceExcerpts(content: string, query: string, maxChars = 5000): Array<{ start: number; end: number; text: string }> {
+export interface WebSourceExcerpt { start: number; end: number; text: string }
+export interface ResearchWebPage {
+  citation_id: string;
+  title: string;
+  url: string;
+  content: string;
+  total_length?: number;
+  excerpts?: WebSourceExcerpt[];
+  summary?: string;
+  summary_kind?: 'navigation_only';
+  summary_status?: 'incomplete' | 'budget_skipped';
+}
+
+function sourceKeywords(query: string): string[] {
   const terms = query.toLocaleLowerCase().match(/[\p{L}\p{N}_-]+/gu) ?? [];
   // CJK queries are often an entire sentence; bigrams retain useful terms without a new tokenizer.
-  const keywords = [...new Set(terms.flatMap(t => /[\u4e00-\u9fff]/u.test(t) ? [...t].slice(0, -1).map((_, i) => t.slice(i, i + 2)) : [t]))];
+  return [...new Set(terms.flatMap(t => /[\u4e00-\u9fff]/u.test(t) ? [...t].slice(0, -1).map((_, i) => t.slice(i, i + 2)) : [t]))];
+}
+
+export function researchWebFocus(brief: ResearchBrief | undefined,
+  args: { question_id?: string; gap_reason?: string; query?: string }, fallback: string): string {
+  const question = brief?.questions.find(item => item.id === args.question_id)?.text;
+  return [...new Set([question, args.gap_reason, args.query].flatMap(part => part?.trim() ? [part.trim().slice(0, 700)] : []))]
+    .join('\n') || fallback.slice(0, 700);
+}
+
+export function selectResearchWebPages(pages: ResearchWebPage[], focus: string): ResearchWebPage[] {
+  const keywords = sourceKeywords(focus);
+  const candidates = pages.flatMap((page, index) => {
+    if (!page.excerpts?.some(excerpt => excerpt.text.trim())) return [];
+    let url: URL;
+    try { url = new URL(page.url); } catch { return []; }
+    if (!['http:', 'https:'].includes(url.protocol)) return [];
+    url.hash = '';
+    const body = page.excerpts.map(excerpt => excerpt.text).join('\n').toLocaleLowerCase();
+    const title = page.title.toLocaleLowerCase();
+    const score = keywords.reduce((total, word) => total + 2 * Number(body.includes(word)) + Number(title.includes(word)), 0);
+    return [{ page, index, url: url.href, score }];
+  }).sort((left, right) => right.score - left.score || left.index - right.index);
+  const unique = new Set<string>();
+  const selected: ResearchWebPage[] = [];
+  for (const { page, url, score } of candidates) {
+    if (unique.has(url) || !score && (candidates.length > 1 || (page.total_length ?? 0) <= 5000)) continue;
+    unique.add(url);
+    selected.push(page);
+    if (selected.length === 2) break;
+  }
+  return selected;
+}
+
+export function sourceExcerpts(content: string, query: string, maxChars = 5000): WebSourceExcerpt[] {
+  const keywords = sourceKeywords(query);
   const blocks: Array<{ start: number; end: number; text: string; score: number }> = [];
   for (let start = 0; start < content.length;) {
     let end = Math.min(content.length, start + 1000);

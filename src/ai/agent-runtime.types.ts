@@ -61,7 +61,7 @@ export interface WorkerEnvironment {
     ) => Promise<void>;
   };
   researchManaged?: boolean;
-  features?: { verification?: boolean; skills?: boolean; preferences?: boolean; context?: boolean; research_writing?: boolean };
+  features?: { verification?: boolean; skills?: boolean; preferences?: boolean; context?: boolean; research_writing?: boolean; web_summary_version?: string };
   research_brief?: ResearchBrief;
   task_evidence?: () => TaskEvidence[];
   context_events?: TaskContextEvent[];

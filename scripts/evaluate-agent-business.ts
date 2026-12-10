@@ -1160,6 +1160,7 @@ async function evaluate() {
             const progress = row.attempts.at(-1).events.filter((frame: any) => frame.event === 'research_progress');
             assert(progress.every((frame: any) => frame.data.searches <= 3), 'Researcher exceeded hard search limit');
             assert.equal(final.inspection.run.payload.policy.version, researchRecoveryV2 ? 'agent-v2-research-2' : 'agent-v2-research-1');
+            assert.equal(final.inspection.run.payload.policy.web_summary_version, 'research-web-summary-2');
             const events = row.attempts.flatMap((attempt: any) => attempt.events ?? []);
             const supplements = new Set<string>(events.filter((frame: any) => frame.event === 'step' && frame.data.status === 'done' &&
               /^verification_research_|^supplement_*$/u.test(frame.data.id)).map((frame: any) => frame.data.id));

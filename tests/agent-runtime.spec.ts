@@ -11,6 +11,7 @@ import {
 import { request } from "./fixtures/agent-request.js";
 import { handoffArguments } from "./fixtures/worker-handoff.js";
 import { canFallbackModel } from '../src/ai/model-routing.js';
+import { RESEARCH_WEB_SUMMARY_VERSION } from '../src/ai/research-prompts.js';
 
 function call(name: string, args: unknown, step = true) {
   if (name === "finish_answer" && step) args = handoffArguments(args);
@@ -103,6 +104,21 @@ function harness(wiki?: any) {
 }
 const outputs = (messages: any[]) =>
   messages.filter((m) => m.role === "tool").map((m) => JSON.parse(m.content));
+
+function researchWebHarness() {
+  const h = harness();
+  h.input.role = 'researcher';
+  h.input.step!.capability = 'search';
+  h.input.environment.request.query = 'Write the project overview';
+  h.input.environment.request.allow_web = true;
+  h.input.environment.personal.web_key = 'test-key';
+  h.input.environment.features = { research_writing: true, web_summary_version: RESEARCH_WEB_SUMMARY_VERSION };
+  h.input.environment.research_brief = { goal: 'Write the project overview', audience: '', deliverable: 'report', constraints: [], unknowns: [], preferred_sources: [],
+    questions: [{ id: 'q1', text: 'rollback window recovery', section_ids: ['s1'] }],
+    sections: [{ id: 's1', title: 'Rollback', question_ids: ['q1'] }] };
+  const search = { query: 'rollback window', question_id: 'q1', gap_reason: 'Find the recovery policy' };
+  return { ...h, search };
+}
 
 describe("isolated document agent runtime", () => {
   test('task evidence paging preserves original characters and grants no editor reading proof', async () => {
@@ -750,5 +766,107 @@ describe("isolated document agent runtime", () => {
     expect(page.content).toBe(raw.slice(5000, 6000));
     h.input.environment.request.allow_web = false;
     await expect(h.tools.execute(h.input, state, 'read_task_evidence', { citation_id: id }, 'revoked')).rejects.toThrow(ForbiddenException);
+  });
+
+  test.each([false, true])('selects later original sources, keeps their citations and validates navigation per page (duplicate=%s)', async duplicate => {
+    const h = researchWebHarness();
+    const background = 'General project background. '.repeat(340);
+    const policy = background + 'The rollback window is 48 hours after release.';
+    const recovery = 'Recovery procedures require a named incident owner.';
+    const webCall = jest.fn<any>().mockResolvedValue([
+      { url: 'https://example.com/background', title: 'Project introduction', content: 'overview', raw_content: background },
+      { url: 'https://example.com/policy#one', title: 'Rollback window policy', content: 'search preview', raw_content: policy },
+      { url: 'https://example.com/policy#two', title: 'Rollback window policy', content: 'duplicate preview', raw_content: policy },
+      { url: 'https://example.com/recovery', title: 'Recovery procedure', content: 'search preview', raw_content: recovery },
+      { url: 'https://example.com/search-only', title: 'Rollback window recovery', content: 'provider-only summary' },
+    ]);
+    (h.tools as any).settings.webCall = webCall;
+    h.llm.agentTurn.mockImplementation(async (messages: any[], _tools: any[], _signal: AbortSignal, options: any) => {
+      if (options.role === 'web_summary') {
+        const batch = JSON.parse(messages[1].content);
+        expect(batch.question).toContain('rollback window recovery');
+        expect(batch.pages.map((page: any) => page.title)).toEqual(['Rollback window policy', 'Recovery procedure']);
+        expect(batch.pages[0].excerpts.some((excerpt: any) =>
+          policy.slice(excerpt.start, excerpt.end) === excerpt.text && excerpt.text.includes('48 hours'))).toBe(true);
+        expect(options).toMatchObject({ maxAttempts: 1, finalization: false, prompt_version: RESEARCH_WEB_SUMMARY_VERSION });
+        const [first, second] = batch.pages.map((page: any) => page.citation_id);
+        return { message: { role: 'assistant', content: JSON.stringify({ summaries: [
+          { citation_id: second, summary: 'Recovery navigation' }, { citation_id: first, summary: 'Policy navigation' },
+          { citation_id: 'unrequested', summary: 'Unknown source' },
+          ...(duplicate ? [{ citation_id: second, summary: 'Ambiguous duplicate' }] : []),
+        ] }) }, usage: { prompt_tokens: 5, completion_tokens: 3 } };
+      }
+      const pages = outputs(messages)[0]?.results;
+      if (!pages) return call('personal_tavily_search', h.search);
+      expect(pages.map((page: any) => page.url)).toEqual([
+        'https://example.com/background', 'https://example.com/policy#one', 'https://example.com/policy#two',
+        'https://example.com/recovery', 'https://example.com/search-only',
+      ]);
+      expect(pages[0]).not.toHaveProperty('summary');
+      expect(pages[1]).toMatchObject({ summary: 'Policy navigation', summary_kind: 'navigation_only' });
+      expect(pages[2]).not.toHaveProperty('summary');
+      expect(pages[3]).toMatchObject(duplicate ? { summary_status: 'incomplete' } : { summary: 'Recovery navigation' });
+      expect(pages[4]).not.toHaveProperty('summary');
+      const id = pages[1].citation_id;
+      return call('finish_answer', { answer: '窗口为 48 小时', citation_ids: [id],
+        research_notes: [{ question_id: 'q1', findings: [{ statement: '窗口为 48 小时', evidence_ids: [id] }], missing: [], conflicts: [] }] });
+    });
+    const result = await h.runtime.runWorker(h.input);
+    const id = result.citations.find(citation => citation.url?.endsWith('#one'))!.id;
+    expect(result.citations.find(citation => citation.id === id)?.evidence_kind).toBe('source');
+    expect(result.observations.find(observation => observation.citation_id === id)?.content).toContain('48 hours');
+    expect(result.evidence.find(([citation]) => citation === id)?.[1]).not.toContain('Policy navigation');
+    expect(result.web_snapshots?.find(([citation]) => citation === id)?.[1].content).toBe(policy);
+    expect(webCall).toHaveBeenCalledTimes(1);
+    expect(h.llm.agentTurn.mock.calls.filter(([, , , options]) =>
+      (options as { role?: string } | undefined)?.role === 'web_summary')).toHaveLength(1);
+  });
+
+  test('preserves the single-page summary path for a saved policy without a web version', async () => {
+    const h = researchWebHarness();
+    delete h.input.environment.features!.web_summary_version;
+    const raw = 'The rollback window is defined in this document. '.repeat(180);
+    (h.tools as any).settings.webCall = async () => [
+      { url: 'https://example.com/first', title: 'First page', content: 'preview', raw_content: raw },
+      { url: 'https://example.com/second', title: 'Second page', content: 'preview', raw_content: raw },
+    ];
+    h.llm.agentTurn.mockImplementation(async (messages: any[], _tools: any[], _signal: AbortSignal, options: any) => {
+      if (options.role === 'web_summary') {
+        expect(JSON.parse(messages[1].content)).toHaveProperty('excerpts');
+        expect(JSON.parse(messages[1].content)).not.toHaveProperty('pages');
+        return { message: { role: 'assistant', content: JSON.stringify({ summary: 'Legacy navigation' }) },
+          usage: { prompt_tokens: 5, completion_tokens: 3 } };
+      }
+      const pages = outputs(messages)[0]?.results;
+      if (!pages) return call('personal_tavily_search', h.search);
+      expect(pages[0]).toMatchObject({ summary: 'Legacy navigation', summary_kind: 'navigation_only' });
+      expect(pages[1]).not.toHaveProperty('summary');
+      return call('finish_answer', { answer: '窗口仍需核实', citation_ids: [],
+        research_notes: [{ question_id: 'q1', findings: [], missing: ['窗口仍需核实'], conflicts: [] }] });
+    });
+    await expect(h.runtime.runWorker(h.input)).resolves.toMatchObject({ result: { kind: 'answer' } });
+  });
+
+  test.each(['budget', 'provider'])('returns original web evidence when the optional batch cannot complete (%s)', async failure => {
+    const h = researchWebHarness();
+    h.input.role = 'primary';
+    h.input.step = undefined;
+    h.input.task_id = 'primary';
+    if (failure === 'budget') Object.defineProperty(h.config, 'agentMaxModelRequests', { value: 2 });
+    (h.tools as any).settings.webCall = async () => [
+      { url: 'https://example.com/policy', title: 'Rollback window', content: 'preview', raw_content: 'The rollback window is 48 hours.' },
+    ];
+    h.llm.agentTurn.mockImplementation(async (messages: any[], _tools: any[], _signal: AbortSignal, options: any) => {
+      if (options.role === 'web_summary') throw new Error('Summary model unavailable');
+      const page = outputs(messages)[0]?.results?.[0];
+      if (!page) return call('personal_tavily_search', h.search, false);
+      expect(page).toMatchObject({ content: 'The rollback window is 48 hours.',
+        summary_status: failure === 'budget' ? 'budget_skipped' : 'incomplete' });
+      return call('finish_answer', { answer: '窗口为 48 小时', citation_ids: [page.citation_id] }, false);
+    });
+    const result = await h.runtime.runWorker(h.input);
+    expect(result.result.kind).toBe('answer');
+    expect(result.observations[0]?.content).toBe('The rollback window is 48 hours.');
+    expect(h.llm.agentTurn).toHaveBeenCalledTimes(failure === 'budget' ? 2 : 3);
   });
 });

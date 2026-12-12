@@ -271,6 +271,18 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
     ];
     for (const statement of statements) await this.query(statement);
+    await this.query(`CREATE TABLE IF NOT EXISTS research_reports (
+      doc_id VARCHAR(128) PRIMARY KEY, origin_run_id VARCHAR(64) NOT NULL, payload JSON NOT NULL,
+      FOREIGN KEY (doc_id) REFERENCES knowledge_documents(doc_id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    await this.query(`CREATE TABLE IF NOT EXISTS research_report_revisions (
+      revision_id VARCHAR(64) PRIMARY KEY, doc_id VARCHAR(128) NOT NULL, question_id VARCHAR(160) NOT NULL,
+      base_version INT NOT NULL, adopted_version INT NULL, payload JSON NOT NULL,
+      created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+      INDEX ix_research_report_revisions_doc(doc_id, question_id, adopted_version),
+      INDEX ix_research_report_revisions_expiry(adopted_version, created_at),
+      FOREIGN KEY (doc_id) REFERENCES research_reports(doc_id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
     await this.ensureColumn('article_comments', 'parent_comment_id',
       'ALTER TABLE article_comments ADD COLUMN parent_comment_id VARCHAR(64) NULL');
     await this.ensureColumn('article_comments', 'deleted_at',

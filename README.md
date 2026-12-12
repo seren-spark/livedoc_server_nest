@@ -72,11 +72,17 @@ flowchart LR
 
 ### 研究型写作
 
-Graph v2 支持写作 Skill、个人偏好和会话约束。选择「研究型写作」Skill 后，系统生成研究简报，按必答问题收集证据，按需分章起草，并分别检查正文覆盖与事实依据。
+Graph v2 支持写作 Skill、个人偏好和会话约束。选择「研究型写作」Skill 后，系统生成研究简报，按必答问题收集证据，按需分章起草，并分别检查正文覆盖与事实依据。报告结构可以自动选择，也可以指定对比报告、调研综述或清单报告。
 
 在已启用 Graph v2 的环境中，可设置 `AGENT_RESEARCH_RECOVERY_V2=true` 为新建研究任务试用新版闭环。审查会把补查绑定到具体缺项，每个任务最多补查两次。同一问题未找到新证据时停止追加检索，遵守共享模型与工具预算。逐项说明缺口并通过事实核验的候选可以部分交付。关闭开关后，新任务采用原策略，已有任务按保存的策略恢复。 [研究型写作说明](docs/research-writing.md#研究闭环试用)
 
-个人 Tavily 路径按研究问题为最多两个有原文的页面生成导航摘要，并保留可定位摘录。研究闭环、多页证据、报告结构和补查进度各有独立的前后对照。 [研究改造记录](docs/research-writing.md#研究改造记录)
+个人 Tavily 路径按研究问题为最多两个有原文的页面生成导航摘要，并保留可定位摘录。 [研究改造记录](docs/research-writing.md#研究改造记录)
+
+#### 已保存报告的局部修订
+
+在知识库打开已保存的私人研究报告，从文档助手添加一至三份知识库文档，并选择一个已记录的缺口。系统只生成该段落的修订，核验新增引用和问题覆盖后提供预览。用户点击「采纳并保存」时，服务端再次校验报告与来源版本，再保存修订。
+
+局部修订需要 Graph v2 和 MySQL。升级时运行 `npm run db:migrate`，创建 `research_reports` 和 `research_report_revisions`。在同一篇报告的受控对照中，局部修订修改 1 章、调用模型 3 次，整篇重跑生成 3 章、调用模型 14 次。 [改造与验收记录](docs/research-report-revision-change.md)
 
 ### 事件与运行预算
 
@@ -273,7 +279,7 @@ npm run validate:e2e:real
 
 图任务可用 `npm run test:graph:checkpoints` 检查检查点，`npm run test:graph:mysql` 验证真实 MySQL，`npm run verify:graph:real` 验证真实模型链路。
 
-研究写作题集用 `npm run validate:research-writing` 校验。使用 `npm run eval:research-writing` 运行受控基线，追加 `-- --research-recovery-v2` 对照新版。两种策略各通过 11 个同题受控 HTTP 场景，覆盖两轮补查、重复证据停止、低预算、跨进程恢复和复验拒绝交付。真实模型的质量和成本另用 `npm run eval:research-writing:real` 验证。 [对照运行方法](docs/research-writing.md#研究闭环试用)
+研究写作题集用 `npm run validate:research-writing` 校验。使用 `npm run eval:research-writing` 运行受控基线，追加 `-- --research-recovery-v2` 对照新版。两种策略各通过 15 个同题受控 HTTP 场景，覆盖两轮补查、重复证据停止、低预算、跨进程恢复、复验拒绝交付、三种报告结构和已保存报告的局部修订。局部修订可用 `npm run eval:research-writing -- --case research-report-revision` 单独复现。 [对照运行方法](docs/research-writing.md#研究闭环试用)
 
 ## 本地真实组件路径
 

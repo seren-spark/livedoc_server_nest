@@ -104,6 +104,17 @@ export class AgentRunRepository {
     return found ? row(found) : null;
   }
 
+  async findSavedResearchRun(docId: string, context: AccessContext): Promise<GraphRun | null> {
+    const [found] = await this.db.query(
+      `SELECT * FROM agent_runs WHERE user_id=? AND space_id=? AND graph_version='v2'
+       AND status IN ('awaiting_review','completed') AND resumable_until>UTC_TIMESTAMP(6)
+       AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.document_id'))=?
+       AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.research_workflow'))='true' ORDER BY created_at DESC LIMIT 1`,
+      [context.user_id, context.space_id, docId],
+    );
+    return found ? row(found) : null;
+  }
+
   async list(
     context: AccessContext,
     conversation?: string,
@@ -647,6 +658,9 @@ export class AgentRunRepository {
   }
 
   async cleanup() {
+    await this.db.query(
+      'DELETE FROM research_report_revisions WHERE adopted_version IS NULL AND created_at<UTC_TIMESTAMP(6)-INTERVAL 7 DAY LIMIT 100',
+    );
     await this.db.transaction(async (manager) => {
       const rows = await manager.query(
         "SELECT run_id FROM agent_runs WHERE graph_version IS NOT NULL AND status NOT IN ('running','queued') AND resumable_until<UTC_TIMESTAMP(6) LIMIT 20 FOR UPDATE SKIP LOCKED",

@@ -1,6 +1,8 @@
 import { CURRENT_SCHEMA_VERSION } from './migration-version.js';
 
 export const REQUIRED_SCHEMA_COLUMNS = {
+  research_reports: ['doc_id','origin_run_id','payload'],
+  research_report_revisions: ['revision_id','doc_id','question_id','base_version','adopted_version','payload','created_at'],
   writing_skills: ['skill_id','owner_id','space_id','revision','definition','updated_at'],
   writing_preference_states: ['space_id','user_id','revision','items','updated_at'],
   writing_preference_inputs: ['space_id','user_id','input_key','content_hash','result','created_at'],

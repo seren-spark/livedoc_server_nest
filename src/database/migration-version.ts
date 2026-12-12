@@ -1,1 +1,1 @@
-export const CURRENT_SCHEMA_VERSION = '2026111102_writing_preferences';
+export const CURRENT_SCHEMA_VERSION = '2026121101_research_report_revisions';

@@ -28,12 +28,15 @@ import { AgentGraphController } from './graph/agent-graph.controller.js';
 import { WritingSkillsService } from './writing-skills.service.js';
 import { WritingSkillsController } from './writing-skills.controller.js';
 import { WritingPreferencesController } from './writing-preferences.controller.js';
+import { ResearchReportRevisionController } from './research-report-revision.controller.js';
+import { ResearchReportRevisionService } from './research-report-revision.service.js';
 
 @Module({
   imports: [AuthModule,WikiModule,LlmModule, RetrievalModule, ObservabilityModule, DocumentsModule, MemoryModule,DocumentImportsModule,WorkspaceModule],
-  controllers: [WritingPreferencesController,WritingSkillsController,AgentGraphController,WikiController,AiController,DocumentAgentController],
+  controllers: [WritingPreferencesController,WritingSkillsController,AgentGraphController,WikiController,AiController,DocumentAgentController,ResearchReportRevisionController],
   providers: [
     AgentRunRepository, AgentGraphWorkflow, AgentGraphService,
+    ResearchReportRevisionService,
     WritingSkillsService,
     AgentSupervisorService,AgentRuntimeService,DocumentAgentToolsService,DocumentAgentService,AgentAuditService,AgentMcpService,AgentSettingsService,
     AgentToolsService,

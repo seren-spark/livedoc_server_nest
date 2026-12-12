@@ -7,6 +7,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
+import type { EntityManager } from 'typeorm';
 import type { DocumentCreateDto, DocumentUpdateDto } from '../common/dto.js';
 import type { AccessContext, IndexStatus, KnowledgeScope, Visibility } from '../common/types.js';
 import { DatabaseService } from '../database/database.service.js';
@@ -148,28 +149,28 @@ export class DocumentsService {
     return record;
   }
 
-  async get(docId: string): Promise<DocumentRecord | null> {
+  async get(docId: string, manager?: EntityManager): Promise<DocumentRecord | null> {
     if (!this.database.metadataEnabled) return this.records.get(docId) ?? null;
-    return this.repository.findById(docId);
+    return this.repository.findById(docId, manager);
   }
 
-  async require(docId: string): Promise<DocumentRecord> {
-    const record = await this.get(docId);
+  async require(docId: string, manager?: EntityManager): Promise<DocumentRecord> {
+    const record = await this.get(docId, manager);
     if (!record || record.deleted_at) throw new NotFoundException('Document not found.');
     return record;
   }
 
-  async getAccessible(docId: string, context: AccessContext): Promise<DocumentRecord> {
-    const record = await this.require(docId);
-    const article=await this.articles?.get(docId);
+  async getAccessible(docId: string, context: AccessContext, manager?: EntityManager): Promise<DocumentRecord> {
+    const record = await this.require(docId, manager);
+    const article=await this.articles?.get(docId, manager);
     if(article&&article.state!=='published'&&article.owner_id!==context.user_id) throw new ForbiddenException('Document access denied.');
     this.assertAccess(record, context);
     return record;
   }
 
-  async getWritable(docId: string, context: AccessContext): Promise<DocumentRecord> {
-    await this.assertUnmanaged(docId);
-    const record = await this.require(docId);
+  async getWritable(docId: string, context: AccessContext, manager?: EntityManager): Promise<DocumentRecord> {
+    await this.assertUnmanaged(docId, manager);
+    const record = await this.require(docId, manager);
     const allowed = record.space_id === context.space_id && (
       record.owner_id === context.user_id ||
       (record.visibility === 'team' && Boolean(record.team_id && context.team_ids.includes(record.team_id)))
@@ -178,8 +179,8 @@ export class DocumentsService {
     return record;
   }
 
-  async update(docId: string, request: DocumentUpdateDto, context: AccessContext): Promise<DocumentRecord> {
-    const current = await this.getWritable(docId, context);
+  async update(docId: string, request: DocumentUpdateDto, context: AccessContext, manager?: EntityManager): Promise<DocumentRecord> {
+    const current = await this.getWritable(docId, context, manager);
     if (request.expected_version !== undefined && request.expected_version !== current.document_version) {
       throw new ConflictException({
         code: 'DOCUMENT_VERSION_CONFLICT',
@@ -217,7 +218,7 @@ export class DocumentsService {
       editor_content: request.editor_content === undefined ? current.editor_content : request.editor_content,
     };
     if (this.database.metadataEnabled) {
-      if (!(await this.repository.update(next, current.document_version))) {
+      if (!(await this.repository.update(next, current.document_version, manager))) {
         throw new ConflictException({
           code: 'DOCUMENT_VERSION_CONFLICT',
           message: 'Document changed while saving. Reload and retry.',
@@ -287,8 +288,8 @@ export class DocumentsService {
     try { return await work; } finally { if (this.lifecycleWrites.get(docId) === work) this.lifecycleWrites.delete(docId); }
   }
 
-  async assertUnmanaged(docId: string): Promise<void> {
-    if (await this.articles?.get(docId)) throw new ForbiddenException('Use the article publishing API to change this document.');
+  async assertUnmanaged(docId: string, manager?: EntityManager): Promise<void> {
+    if (await this.articles?.get(docId, manager)) throw new ForbiddenException('Use the article publishing API to change this document.');
   }
 
   // Article publication is the sole writer of its public projection.

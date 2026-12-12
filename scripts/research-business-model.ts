@@ -7,15 +7,22 @@ export const resetResearchBusinessModel = () => { failures.clear(); completions.
 const plain = (value: unknown) => ({ message: { role: 'assistant' as const, content: JSON.stringify(value) }, usage: { prompt_tokens: 20, completion_tokens: 10 } });
 const call = (name: string, args: unknown) => ({ message: { role: 'assistant' as const, content: null, tool_calls: [{ id: randomUUID(),
   type: 'function' as const, function: { name, arguments: JSON.stringify(args) } }] }, usage: { prompt_tokens: 30, completion_tokens: 10 } });
+export const reportRevisionFact = 'Orion 在生产演练中完成数据库回滚。';
 
 /** Controlled fixture responses exercise the production graph, not semantic quality. */
 export function researchBusinessModel(payload: any, messages: AgentMessage[], tools: FunctionTool[]) {
   const query = String(payload.query ?? payload.brief?.goal ?? '');
   const recoveryCase = /research-recovery-(two|stalled|budget)/u.exec(query)?.[1];
   const formatCase = /research-format-(comparison|overview|checklist)/u.exec(query)?.[1];
+  const revisionCase = query.includes('research-report-revision');
+  if (payload.purpose === 'research_report_revision') {
+    const source = payload.evidence.find((entry: { text: string }) => entry.text.includes(reportRevisionFact));
+    return plain(source ? { answer: reportRevisionFact, citation_ids: [source.id] }
+      : { answer: '实际案例使用72小时回滚。', citation_ids: [payload.evidence[0].id] });
+  }
   if (payload.purpose === 'research_brief') {
     const missing = query.includes('research-missing'), chapters = query.includes('research-chapters');
-    const hasThirdQuestion = missing || recoveryCase === 'two' || Boolean(formatCase);
+    const hasThirdQuestion = missing || revisionCase || recoveryCase === 'two' || Boolean(formatCase);
     const questions = [{ id: 'q1', text: '谁是项目负责人', section_ids: chapters ? ['s1', 's2'] : ['s1'] },
       { id: 'q2', text: '回滚窗口是多久', section_ids: chapters ? ['s3', 's4'] : ['s2'] },
       ...(hasThirdQuestion ? [{ id: 'q3', text: recoveryCase === 'two' ? '演练频率' : '实际案例', section_ids: ['s3'] }] : [])];
@@ -31,6 +38,15 @@ export function researchBusinessModel(payload: any, messages: AgentMessage[], to
     if (query.includes('research-review-error') && !failures.has(query)) { failures.add(query); throw new Error('CONTROLLED_RESEARCH_COVERAGE_UNAVAILABLE'); }
     const candidate = payload.candidate;
     const text = candidate.markdown ?? candidate.answer ?? '';
+    if (revisionCase) return plain({ candidate_version: payload.candidate_version,
+      items: payload.brief.questions.map(({ id }: { id: string }) => {
+        const phrase = id === 'q1' ? '陈青' : id === 'q2' ? '48小时' : text.includes(reportRevisionFact) ? reportRevisionFact : '资料未记录实际案例。';
+        const start = text.indexOf(phrase);
+        const missing = phrase === '资料未记录实际案例。';
+        return { question_id: id, status: missing ? 'missing' : 'covered',
+          locations: [{ field: 'markdown', start, end: start + phrase.length }],
+          citation_ids: candidate.citation_ids, reason: missing ? '原资料没有案例' : '原文涵盖此问题', gap_declared: missing };
+      }), recovery: { action: 'none', instruction: '' } });
     if (recoveryCase) {
       const items = payload.brief.questions.map((question: { id: string }) => {
         const expected = question.id === 'q1' ? '陈青' : question.id === 'q2' ? '48小时' : '每季度';
@@ -83,6 +99,30 @@ export function researchBusinessModel(payload: any, messages: AgentMessage[], to
     if (item.citation_id) evidence.push({ id: item.citation_id, content: item.content ?? item.regions?.map((r: any) => r.text).join('\n') ?? '' });
   }
   const ids: string[] = [...new Set<string>(evidence.map((e: any) => e.id))];
+  if (revisionCase) {
+    const expected = ['research-source', ...(query.includes('[full-rerun]') ? ['research-revision-source'] : [])];
+    const next = expected.find(ref => !ids.some(citationId => citationId.startsWith(`ref-${ref}:`)) &&
+      !invocations.some(invocation => invocation.function.name === 'read_reference' &&
+        JSON.parse(invocation.function.arguments).reference_id === ref));
+    if (next && available('read_reference')) return call('read_reference', { reference_id: next });
+    const previous = ids.find(id => id.startsWith('ref-research-source:'))!;
+    const supplement = ids.find(id => id.startsWith('ref-research-revision-source:'));
+    const cited = supplement ? [previous, supplement] : [previous];
+    if (payload.step) return call('finish_answer', { ...handoffArguments({
+      answer: `负责人为陈青，回滚窗口为48小时。 [${previous}]${supplement ? ` ${reportRevisionFact} [${supplement}]` : ''}`,
+      citation_ids: cited,
+    }), research_notes: payload.research_brief.questions.map(({ id }: { id: string }) => ({
+      question_id: id, findings: id === 'q1' || id === 'q2'
+        ? [{ statement: id === 'q1' ? '负责人为陈青' : '回滚窗口为48小时', evidence_ids: [previous] }]
+        : supplement ? [{ statement: reportRevisionFact, evidence_ids: [supplement] }] : [],
+      missing: id === 'q3' && !supplement ? ['资料未记录实际案例'] : [], conflicts: [],
+    })) });
+    const first = cited.length === 1 ? '负责人为陈青。' : '本项目由陈青负责。';
+    const second = cited.length === 1 ? '回滚窗口为48小时。' : '上线后的48小时内可回滚。';
+    const third = cited.length === 1 ? `资料未记录实际案例。 [${previous}]` : `${reportRevisionFact} [${supplement}]`;
+    return call('propose_new_document', { title: 'Orion 研究报告', citation_ids: cited,
+      markdown: `# 项目概述\n\n## 负责人\n\n${first} [${previous}]\n\n## 回滚规则\n\n${second} [${previous}]\n\n## 实际案例\n\n${third}` });
+  }
   if (recoveryCase) {
     const facts = [
       { id: 'q1', reference: 'research-source', text: '负责人为陈青。', gap: '负责人尚未查实。' },

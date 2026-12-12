@@ -115,16 +115,16 @@ export class DocumentsRepository {
       '(SELECT a.published_at FROM article_drafts a WHERE a.article_id=knowledge_documents.doc_id)');
   }
 
-  async findById(docId: string): Promise<DocumentRecord | null> {
-    const rows = await this.database.query<Record<string, unknown>>(
+  async findById(docId: string, manager?: EntityManager): Promise<DocumentRecord | null> {
+    const rows = await (manager ?? this.database).query(
       `SELECT ${DOCUMENT_COLUMNS} FROM knowledge_documents WHERE doc_id=?`,
       [docId],
-    );
+    ) as Record<string, unknown>[];
     return rows[0] ? mapDocumentRow(rows[0]) : null;
   }
 
-  async update(next: DocumentRecord, expectedVersion: number): Promise<boolean> {
-    const result = await this.database.source.query(
+  async update(next: DocumentRecord, expectedVersion: number, manager?: EntityManager): Promise<boolean> {
+    const result = await (manager ?? this.database.source).query(
       `UPDATE knowledge_documents SET title=?,content=?,visibility=?,source_type=?,tags=?,
        team_id=?,owner_id=?,url=?,editor_content=?,document_version=?,index_status=?,active_index_version=?,
        latest_index_job_id=?,index_error=?,updated_at=?,category_id=IF(?='private',category_id,NULL) WHERE doc_id=? AND document_version=? AND deleted_at IS NULL`,

@@ -10,6 +10,7 @@ import mysql from 'mysql2/promise';
 import { reserveBusinessModelRequest } from './agent-business-budget.js';
 import { createAgentBlindReview, summarizeAgentQuality, validateAgentGrade } from './agent-quality.js';
 import type { DocumentAgentDto } from '../src/ai/document-agent.dto.js';
+import { compareSavedReportRevision } from './research-report-revision-evaluation.js';
 
 interface BusinessCase {
   id: string; group: string; scenario: string; query: string; required: string[]; real: boolean; deep_thinking?: boolean; allow_web?: boolean;
@@ -65,7 +66,7 @@ if (enhancements) {
 
 for (const item of cases) assert(item.id && item.query && Array.isArray(item.required));
 const matchingCases = cases.filter((item) => (!real || item.real) &&
-  (!researchBaseline || !/^(recovery_|format_|recheck$)/u.test(item.scenario)) &&
+  (!researchBaseline || !/^(recovery_|format_|recheck$|report_revision$)/u.test(item.scenario)) &&
   (!features || features.includes(item.feature ?? '')) &&
   (!args.includes('--case') || option('--case')!.split(',').includes(item.id)));
 if (enhancements) assert(matchingCases.length > 0, 'No matching enhancement cases');
@@ -274,7 +275,8 @@ async function server() {
 
 async function evaluate() {
   const implementationFiles = [
-    'scripts/evaluate-agent-business.ts', 'scripts/agent-business-model.ts', 'scripts/research-business-model.ts', 'scripts/agent-business-budget.ts',
+    'scripts/evaluate-agent-business.ts', 'scripts/agent-business-model.ts', 'scripts/research-business-model.ts',
+    'scripts/research-report-revision-evaluation.ts', 'scripts/agent-business-budget.ts',
     'scripts/agent-quality.ts', 'package-lock.json',
     ...readdirSync(resolve(root, 'src'), { recursive: true }).map(String).filter((file) => file.endsWith('.ts'))
       .map((file) => `src/${file.replaceAll('\\', '/')}`),
@@ -1157,6 +1159,19 @@ async function evaluate() {
             assert.equal(details.data.coverage.items.length, details.data.brief.questions.length);
             row.research = details.data;
             if (item.scenario === 'missing') assert.equal(details.data.coverage.completeness, 'partial');
+            if (item.scenario === 'report_revision') {
+              assert.equal(details.data.coverage.completeness, 'partial');
+              row.report_revision_comparison = await compareSavedReportRevision(final.body, final.run.run_id, delivery, token, http,
+                async body => {
+                  const full = await execute(body.query, body);
+                  const review = await http('GET', `/ai/agent/runs/${full.run.run_id}/research`, token);
+                  assert.equal(review.status, 200, JSON.stringify(review.data));
+                  assert.equal(review.data.coverage.completeness, 'complete');
+                  assert.equal(full.inspection.verifications.at(-1)?.report.passed, true);
+                  return { delivery: full.inspection.run.payload.delivery, usage: full.inspection.run.budget, runId: full.run.run_id };
+                });
+              row.checks.push({ name: 'saved_report_gap_revision_compared_with_full_rerun', passed: true });
+            }
             if (item.scenario === 'chapters') assert(final.inspection.run.payload.traces.filter((span: any) => span.name === 'research_section').length >= 4);
             const progress = row.attempts.at(-1).events.filter((frame: any) => frame.event === 'research_progress');
             assert(progress.every((frame: any) => frame.data.searches <= 3), 'Researcher exceeded hard search limit');

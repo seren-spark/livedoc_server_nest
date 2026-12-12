@@ -6,6 +6,8 @@
 
 「报告结构」可选对比报告、调研综述或清单报告，默认由研究简报自动选择。 [调研报告结构](research-report-structure-change.md)
 
+已保存的私人研究报告可选一项已记录的缺口，追加知识库资料，在核对新引用后采纳局部修订。 [已保存研究报告的局部修订](research-report-revision-change.md)
+
 先生成研究简报，将必答问题关联到章节；Worker 返回短交接及独立研究明细。每个 Researcher 最多搜索三次、最多八轮调用。后续搜索绑定 question_id 和 gap_reason；重复查询、连续两次无新证据或额度不足时停止。首次空结果允许换查询。最终一轮用于提交发现、冲突和缺口。
 
 要求覆盖审查与事实核验分开：事实有依据但遗漏一个问题仍需处理。已有资料漏写时修订，缺资料时定向补查，错误步骤按依赖失效重跑，必要条件不明时澄清。默认策略共用一次纠错和一次补查，详见[新版试用](#研究闭环试用)。修改后重新审查覆盖和事实。资料仍不足可以交付明确说明缺口的部分草稿；技术性核验故障进入可恢复中断，不交付未完成核验的候选。
@@ -81,7 +83,7 @@ npm run eval:research-writing -- --research-recovery-v2 --out evals/results/rese
 
 ### Graph 启用
 
-本功能没有新增数据库迁移，但依赖已有 Graph、约束及写作偏好迁移。业务环境先备份，核对既有迁移完成，构建与回归通过、真实验收及人工复核完成后，再设置 AGENT_GRAPH_ENABLED=true、AGENT_GRAPH_VERSION=v2 并重启服务。开发过程中不自动修改业务 .env 或迁移业务库。
+研究型写作依赖 Graph、约束和写作偏好的数据库迁移。已保存报告的局部修订增加了报告和修订记录两张表。业务环境先备份并执行迁移，完成构建、回归和验收后，再设置 AGENT_GRAPH_ENABLED=true、AGENT_GRAPH_VERSION=v2 并重启服务。
 
 回退可关闭新建图任务或停止提供研究写作 Skill，旧运行的策略实现与读取、恢复入口保留。停止或失败任务不暗中续跑，不重置预算。
 
@@ -95,3 +97,4 @@ npm run eval:research-writing -- --research-recovery-v2 --out evals/results/rese
 | [P1 多页证据筛选和摘要](research-web-navigation-change.md) | 已实现并通过受控验收 |
 | [P2 调研报告结构](research-report-structure-change.md) | 已实现并通过受控验收 |
 | [P3 补查过程可见性](research-supplement-visibility-change.md) | 待实现 |
+| [已保存研究报告的局部修订](research-report-revision-change.md) | 已实现并通过同报告受控对照 |

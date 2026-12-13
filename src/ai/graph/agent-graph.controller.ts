@@ -118,7 +118,7 @@ export class AgentGraphController {
         const batch = await this.service.repository.events(id, last);
         if (
           batch.some((event) =>
-            ["plan", "waiting_input", "step", "reflection", 'research_brief', 'research_progress', 'research_section', 'research_coverage'].includes(
+            ["plan", "waiting_input", "step", "reflection", 'research_brief', 'research_progress', 'research_section', 'research_coverage', 'research_supplement'].includes(
               event.event,
             ),
           )

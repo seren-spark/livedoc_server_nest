@@ -99,6 +99,44 @@ describe("worker runtime through existing document-agent entry", () => {
     ]);
   });
 
+  test('streams model waiting before the direct classifier returns', async () => {
+    const release = deferred<void>();
+    const input = { ...request('ask'), request_id: 'waiting-progress', query: '这是什么' };
+    jest.spyOn(app.get(LlmService), 'agentTurn').mockImplementation(async (_messages, _tools, _signal, options) => {
+      if (options?.role === 'classifier') {
+        await release.promise;
+        return { message: { role: 'assistant', content: '{"strategy":"react","reason":"单步问题"}' }, usage: {} };
+      }
+      return call('finish_answer', { answer: '完成', citation_ids: [] });
+    });
+    const context = (await app.get(AuthService).identityByUserId('user_alice'))!;
+    const stream = app.get(DocumentAgentService).run(input, context, new AbortController().signal);
+    let waiting;
+    let runId: string | undefined;
+    try {
+      for (let index = 0; index < 8; index++) {
+        const frame = await stream.next();
+        if (!frame.done) runId = frame.value.data.run_id;
+        if (frame.done || frame.value.event === 'model_progress') {
+          if (!frame.done) waiting = frame.value.data;
+          break;
+        }
+      }
+      expect(waiting).toMatchObject({ stage: 'understand', status: 'running', at_ms: expect.any(Number) });
+      expect(Object.keys(waiting!).sort()).toEqual(['at_ms', 'id', 'run_id', 'seq', 'stage', 'status']);
+      release.resolve();
+      const received = [];
+      for await (const frame of stream) received.push(frame);
+      expect(received).toContainEqual(expect.objectContaining({ event: 'model_progress',
+        data: expect.objectContaining({ id: waiting!.id, status: 'done', duration_ms: expect.any(Number) }) }));
+      expect(received.at(-1)).toMatchObject({ event: 'done', data: { status: 'completed' } });
+    } finally {
+      release.resolve();
+      await stream.return(undefined);
+      if (runId) app.get(AgentAuditService).runs.delete(runId);
+    }
+  });
+
   test('serves scoped agent metrics through the authenticated HTTP entry point', async () => {
     const audit = app.get(AgentAuditService);
     const owner = await app.get(AuthService).identityByUserId('user_alice');

@@ -91,7 +91,14 @@ Graph v2 支持写作 Skill、个人偏好和会话约束。选择「研究型�
 | 默认执行   | `POST /ai/agent` 直接返回 SSE；停止或断连取消执行，未完成任务不续跑                                            |
 | 可恢复任务 | `POST /ai/agent/runs` 创建后台任务，`GET /ai/agent/runs/:id/events?after_seq=...` 订阅事件；断开订阅不取消执行 |
 
-事件包含计划、步骤、工具、自检与候选，带 `run_id` 和递增 `seq`。默认路径的回答／文稿在候选校验后分段发送。
+事件包含计划、步骤、工具、自检与候选，带 `run_id` 和递增 `seq`。默认路径的回答和文稿在候选校验后分段发送。Graph 重连时，客户端将最后已消费事件的 `seq` 作为 `after_seq`，刷新后可从头重建时间线。
+
+| 进度事件 | 适用范围 | 在文档助手中看到的内容 |
+| --- | --- | --- |
+| `model_progress` | 默认路径和 Graph | 单次模型调用的阶段、状态与耗时，重试单独记录 |
+| `research_supplement` | Graph v2 研究型写作 | 每轮补查的触发原因、搜索次数、新证据与停止原因，定向补查会关联必答问题 |
+
+进度事件沿用现有 SSE 和事件存储，无需为进度卡新增数据库迁移。模型等待阶段仅展示执行状态。用 `npm run eval:research-writing -- --case research-restart` 可在受控 MySQL 环境下验证模型等待期间断线、暂停、重启后的事件补读。[执行进度改造与验收](docs/research-supplement-visibility-change.md)
 
 以下为代码默认值，实际配置以 `.env` 为准：
 

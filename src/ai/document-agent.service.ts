@@ -363,6 +363,7 @@ export class DocumentAgentService {
       signal,
       budget,
       traces: run.payload.traces,
+      modelProgress: true,
       emit: enqueue,
     };
     const turn = (
@@ -481,7 +482,7 @@ export class DocumentAgentService {
         mode: request.mode,
         output_target: request.output_target,
       });
-      base = await withAbort(baseContext(), signal);
+      base = yield* progress(withAbort(baseContext(), signal));
       const referenceIds = request.references
         .filter((ref) => ref.kind === "document" && ref.doc_id)
         .map((ref) => ref.doc_id!);
@@ -510,7 +511,7 @@ export class DocumentAgentService {
       let route = ruleRoute(request);
       if (!route)
         try {
-          const classified = await turn(
+          const classified = yield* progress(turn(
             [
               {
                 role: "system",
@@ -530,7 +531,7 @@ export class DocumentAgentService {
             ],
             [],
             { role: "classifier", json: true, maxTokens: 300 },
-          );
+          ));
           const value = parseModelJson(classified.content ?? "");
           if (!["react", "plan_execute"].includes(value.strategy))
             throw new Error("分类结果无效");
@@ -565,7 +566,7 @@ export class DocumentAgentService {
             description: "拆分执行步骤",
           });
           try {
-            const message = await turn(
+            const message = yield* progress(turn(
               [
                 {
                   role: "system",
@@ -577,7 +578,7 @@ export class DocumentAgentService {
               ],
               [],
               { role: "plan", json: true },
-            );
+            ));
             plan = validatePlan(parseModelJson(message.content ?? ""));
             this.supervisor.assertPlanFits(plan);
           } catch {
@@ -629,7 +630,7 @@ export class DocumentAgentService {
         candidate = clarification ?? (yield* progress(loop()));
       }
       while (events.length) yield events.shift()!;
-      const reviewed = await this.reviewCandidate(
+      const reviewed = yield* progress(this.reviewCandidate(
         candidate,
         environment,
         base,
@@ -637,7 +638,7 @@ export class DocumentAgentService {
         citations,
         evidence,
         run,
-      );
+      ));
       candidate = reviewed.candidate;
       if (reviewed.revised) candidateVersion++;
       while (events.length) yield events.shift()!;

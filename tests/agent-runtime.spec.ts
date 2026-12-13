@@ -12,6 +12,7 @@ import { request } from "./fixtures/agent-request.js";
 import { handoffArguments } from "./fixtures/worker-handoff.js";
 import { canFallbackModel } from '../src/ai/model-routing.js';
 import { RESEARCH_WEB_SUMMARY_VERSION } from '../src/ai/research-prompts.js';
+import { AgentExecutionError } from '../src/ai/agent-execution.js';
 
 function call(name: string, args: unknown, step = true) {
   if (name === "finish_answer" && step) args = handoffArguments(args);
@@ -121,6 +122,31 @@ function researchWebHarness() {
 }
 
 describe("isolated document agent runtime", () => {
+  test('pairs each failed or retried model attempt without publishing provider data', async () => {
+    const { runtime, input, llm, events } = harness();
+    input.environment.modelProgress = true;
+    llm.agentTurn.mockRejectedValueOnce(new AgentExecutionError('UPSTREAM_UNAVAILABLE', 'private provider message', true))
+      .mockResolvedValueOnce({ message: { role: 'assistant', content: 'private reply' }, usage: { prompt_tokens: 1, completion_tokens: 1 } });
+    await runtime.turn(input.environment, [{ role: 'user', content: 'private prompt' }], [], { role: 'writer' });
+    expect(events.map(event => event.status)).toEqual(['running', 'failed', 'running', 'done']);
+    expect(events[0].id).toBe(events[1].id);
+    expect(events[2].id).toBe(events[3].id);
+    expect(events[0].id).not.toBe(events[2].id);
+    expect(JSON.stringify(events)).not.toContain('private');
+  });
+
+  test('closes the active model wait when its run is stopped', async () => {
+    const { runtime, input, llm, events } = harness();
+    const abort = new AbortController();
+    Object.assign(input.environment, { modelProgress: true, signal: abort.signal });
+    llm.agentTurn.mockImplementation(async () => {
+      abort.abort();
+      return { message: { role: 'assistant', content: 'late reply' }, usage: {} };
+    });
+    await expect(runtime.turn(input.environment, [{ role: 'user', content: 'prompt' }], [])).rejects.toMatchObject({ name: 'AbortError' });
+    expect(events.map(event => event.status)).toEqual(['running', 'interrupted']);
+    expect(events[0].id).toBe(events[1].id);
+  });
   test('task evidence paging preserves original characters and grants no editor reading proof', async () => {
     const h = harness();
     h.input.environment.features = { context: true };

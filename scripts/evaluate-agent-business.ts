@@ -17,6 +17,14 @@ interface BusinessCase {
   feature?: 'verification' | 'skills' | 'memory' | 'context' | 'research';
   success_criteria?: string[];
 }
+function sseFrames(text: string) {
+  return text.split(/\r?\n\r?\n/).flatMap(frame => {
+    const event = frame.match(/^event: (.+)$/m)?.[1];
+    const data = frame.match(/^data: (.+)$/m)?.[1];
+    return event && data ? [{ event, data: JSON.parse(data) }] : [];
+  });
+}
+
 const root = process.env.AGENT_EVAL_ROOT ? resolve(process.env.AGENT_EVAL_ROOT)
   : fileURLToPath(new URL('../', import.meta.url));
 const args = process.argv.slice(2);
@@ -404,6 +412,30 @@ async function evaluate() {
     assert.equal(response.status, 200, 'Evaluation login failed');
     return response.data.token as string;
   };
+  const readModelWait = async (runId: string, token: string) => {
+    const response = await fetch(`${address}/ai/agent/runs/${runId}/events?after_seq=0`, {
+      headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10000),
+    });
+    assert.equal(response.status, 200);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      for (;;) {
+        const chunk = await reader.read();
+        assert(!chunk.done, 'Progress stream closed while verification was blocked');
+        buffer += decoder.decode(chunk.value, { stream: true });
+        const boundary = buffer.lastIndexOf('\n\n');
+        if (boundary < 0) continue;
+        const frames = sseFrames(buffer.slice(0, boundary));
+        buffer = buffer.slice(boundary + 2);
+        const waiting = frames.find(frame => frame.event === 'model_progress' && frame.data.stage === 'verify' && frame.data.status === 'running');
+        if (waiting) return waiting.data;
+      }
+    } finally {
+      await reader.cancel();
+    }
+  };
   const until = async (id: string, token: string, states = ['completed', 'awaiting_review', 'waiting_input', 'failed', 'interrupted']) => {
     const end = Date.now() + 300000;
     while (Date.now() < end) {
@@ -558,7 +590,8 @@ async function evaluate() {
         input.editor_snapshot.regions[0]!.original_json = (input.editor_snapshot.json.content as any[])[0];
         input.editor_snapshot.selection.text = paragraph;
         if (research) {
-          input.mode = 'agent'; input.output_target = 'new_document'; input.editor_snapshot.selection.text = '';
+          input.mode = !real && !researchBaseline && item.scenario === 'restart' ? 'plan' : 'agent';
+          input.output_target = 'new_document'; input.editor_snapshot.selection.text = '';
           input.references = item.scenario.startsWith('recovery_') ? [
             { id: 'research-source', kind: 'text', title: 'Orion 项目资料', content: 'Orion 项目的负责人为陈青。' },
             ...(item.scenario === 'recovery_two' ? [
@@ -702,6 +735,8 @@ async function evaluate() {
           assert.equal(created.status, 202, JSON.stringify(created.data));
           row.run_ids.push(created.data.run_id);
           let run = await until(created.data.run_id, token);
+          if (!real && research && !researchBaseline && item.scenario === 'restart')
+            assert.equal(run.status, 'waiting_input', 'The restart case must enter the plan approval gate');
           if (run.status === 'waiting_input') {
             assert.equal(run.waiting.value.type, 'plan', JSON.stringify(run));
             const waiting = await rpc('inspect', { id: run.run_id });
@@ -729,6 +764,15 @@ async function evaluate() {
                 const missed = await http('GET', `/ai/agent/runs/${run.run_id}`, token);
                 row.recovery_gate_missed = missed.data;
                 assert.fail(`Task did not reach its controlled recovery checkpoint: ${JSON.stringify(missed.data)}`);
+              }
+              if (!real && research && item.scenario === 'restart') {
+                try {
+                  row.live_model_wait = await readModelWait(run.run_id, token);
+                  assert.deepEqual(Object.keys(row.live_model_wait).sort(), ['at_ms', 'id', 'run_id', 'seq', 'stage', 'status']);
+                } catch (error) {
+                  await rpc('release_gate');
+                  throw error;
+                }
               }
               const before = (await http('GET', `/ai/agent/runs/${run.run_id}`, token)).data;
               const paused = await http('POST', `/ai/agent/runs/${run.run_id}/pause`, token,
@@ -849,11 +893,18 @@ async function evaluate() {
           if (restored) assert.equal(restored.status, 201, JSON.stringify(restored.data));
           const events = await http('GET', `/ai/agent/runs/${run.run_id}/events?after_seq=0`, token);
           assert.equal(events.status, 200);
-          const frames = String(events.data).split(/\r?\n\r?\n/).flatMap((frame) => {
-            const name = frame.match(/^event: (.+)$/m)?.[1];
-            const data = frame.match(/^data: (.+)$/m)?.[1];
-            return name && data ? [{ event: name, data: JSON.parse(data) }] : [];
-          });
+          const frames = sseFrames(String(events.data));
+          if (row.live_model_wait) {
+            assert(inspection.run.payload.traces.some((span: any) =>
+              span.name === 'evidence_verification' && span.span_id === row.live_model_wait.id));
+            const cursor = row.live_model_wait.seq;
+            const replay = await http('GET', `/ai/agent/runs/${run.run_id}/events?after_seq=${cursor}`, token);
+            assert.equal(replay.status, 200);
+            const remaining = sseFrames(String(replay.data));
+            assert.deepEqual(remaining, frames.filter(frame => frame.data.seq > cursor));
+            assert(remaining.some(frame => frame.event === 'model_progress' && frame.data.id === row.live_model_wait.id && frame.data.status === 'done'));
+            row.checks.push({ name: 'model_wait_visible_before_response_and_replays_after_restart', passed: true });
+          }
           row.attempts.at(-1).events = frames;
           row.attempts.at(-1).route = frames.find((frame) => frame.event === 'route')?.data;
           row.checks.push({ name: 'http_delivery_and_events', passed: true });
@@ -1213,6 +1264,23 @@ async function evaluate() {
             if (item.scenario === 'recovery_stalled' || item.scenario === 'recovery_budget') {
               assert.equal(supplements.size, item.scenario === 'recovery_stalled' ? 1 : 0);
               assert.equal(details.data.coverage.completeness, 'partial');
+            }
+            if (!real && ['recovery_two', 'recovery_stalled', 'recovery_budget'].includes(item.scenario)) {
+              const progress = events.filter((frame: any) => frame.event === 'research_supplement').map((frame: any) => frame.data);
+              const rounds = progress.filter((event: any) => event.status === 'running');
+              assert.equal(new Set(rounds.map((event: any) => event.id)).size, supplements.size);
+              assert.deepEqual(rounds.map((event: any) => event.round), Array.from(supplements, (_, index) => index + 1));
+              for (const round of rounds) assert(progress.some((event: any) => event.id === round.id && event.status === 'done' && event.seq > round.seq));
+              if (researchRecoveryV2 && item.scenario === 'recovery_two') {
+                assert.deepEqual(rounds.map((event: any) => event.question_ids), [['q2'], ['q3']]);
+                assert.deepEqual(progress.filter((event: any) => event.status === 'done').map((event: any) => event.reason),
+                  ['new_evidence', 'new_evidence']);
+              }
+              if (researchRecoveryV2 && item.scenario === 'recovery_stalled')
+                assert(progress.some((event: any) => event.status === 'done' && event.reason === 'no_new_evidence'));
+              if (researchRecoveryV2 && item.scenario === 'recovery_budget')
+                assert(progress.some((event: any) => event.status === 'skipped' && event.reason === 'budget' && !event.round));
+              row.checks.push({ name: 'supplement_activity_matches_executed_rounds_and_evidence', passed: true });
             }
             row.checks.push({ name: 'research_coverage_evidence_and_bounded_execution', passed: true });
           }

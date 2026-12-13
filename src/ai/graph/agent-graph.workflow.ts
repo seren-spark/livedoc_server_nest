@@ -52,6 +52,8 @@ const RESEARCH_BATCH_CHARS = 2400;
 const SUPPLEMENT_TURNS = 4;
 type StoredResearchReview = ResearchReview & { source_keys: string[] };
 type StoredVerification = VerificationReport & { research_review_key?: string; research_question_ids?: string[] };
+type SupplementTrigger = 'supervisor' | 'coverage' | 'verification';
+type SupplementOrigin = { trigger: SupplementTrigger; prior_evidence?: string[] };
 
 const GraphState = Annotation.Root({
   base: Annotation<string>(),
@@ -92,6 +94,7 @@ const GraphState = Annotation.Root({
   researchBrief: Annotation<string>(),
   researchReview: Annotation<string>(),
   researchSupplements: Annotation<ResearchSupplement[]>({ default: () => [], reducer: (_previous, current) => current }),
+  researchSupplementOrigins: Annotation<Record<string, SupplementOrigin>>({ default: () => ({}), reducer: (a, b) => ({ ...a, ...b }) }),
   researchRecoveryAction: Annotation<RecoveryDecision['action']>(),
 });
 type State = typeof GraphState.State;
@@ -191,6 +194,7 @@ export class AgentGraphWorkflow {
       parent_span_id: (state as any).__span_id,
       ...(primary ? { task_id: "primary" } : {}),
       researchManaged: Boolean(state.plan),
+      modelProgress: true,
       features: v2 ? run.payload.policy : undefined,
       emit,
       ledger: {
@@ -251,11 +255,11 @@ export class AgentGraphWorkflow {
         issues: report.claims.filter(claim => claim.status !== 'supported').map(claim => ({ type: claim.status, description: claim.reason })) });
       return { verification: key, ...(report.research_review_key ? { researchReview: report.research_review_key } : {}) };
     };
-    const supplementFits = (state: State, chapters: number, verificationCalls: number, pendingReview: boolean,
+    const supplementBlock = (state: State, chapters: number, verificationCalls: number, pendingReview: boolean,
       supervisorTurns = 0, otherWorkerTurns = 0) => {
       if (state.correctionCount >= correctionLimit || state.trace.supplement_count >= RESEARCH_RECOVERY_POLICY.supplement_limit ||
-        state.steps.length >= this.supervisor.maxPlanSteps() || !request.knowledge_scope && !request.allow_web && !request.references.length)
-        return false;
+        state.steps.length >= this.supervisor.maxPlanSteps()) return 'round_limit';
+      if (!request.knowledge_scope && !request.allow_web && !request.references.length) return 'no_sources';
       const rootTurns = 4;
       const auditCalls = 1 + verificationCalls;
       const currentAudit = pendingReview ? auditCalls : 0;
@@ -265,11 +269,14 @@ export class AgentGraphWorkflow {
       const outputTokens = this.config.agentMaxOutputTokens;
       const finalTokens = Math.max(this.config.agentFinalizationTokens,
         (rootTurns + auditCalls + chapters) * Math.max(4000, outputTokens) + (chapters ? 8000 : 0));
-      return budget.execution_turns + paidResearchRequests + rootTurns <= this.config.agentMaxToolCalls &&
+      const fits = budget.execution_turns + paidResearchRequests + rootTurns <= this.config.agentMaxToolCalls &&
         budget.model_requests + currentAudit + paidResearchRequests + requestReserve <= this.config.agentMaxModelRequests &&
         (budget.charged_tokens ?? 0) + (budget.reserved_tokens ?? 0) +
           (paidResearchRequests + currentAudit) * (Math.max(4000, outputTokens) + 1024) + finalTokens <= this.config.agentMaxTotalTokens;
+      return fits ? undefined : 'budget';
     };
+    const publishSupplement = (data: Record<string, unknown>) =>
+      emit('research_supplement', { ...data, at_ms: Date.now() });
     const recoveringSupplement = (state: State) => {
       if (!recoveryV2 || state.researchRecoveryAction !== 'research' || state.decision?.action !== 'dispatch') return undefined;
       const [stepId] = state.decision.task_ids;
@@ -553,7 +560,7 @@ export class AgentGraphWorkflow {
             throw new BadRequestException("无法满足计划依赖");
           const trace = structuredClone(state.trace);
           const brief = recoveryV2 && state.researchBrief ? await repo.artifact<ResearchBrief>(id, state.researchBrief) : undefined;
-          const researchSupplementQuestions = brief && supplementFits(state, researchChapterCount(request, researchSkill!, brief),
+          const researchSupplementQuestions = brief && !supplementBlock(state, researchChapterCount(request, researchSkill!, brief),
             1, false, 2, 3 * pending.size) ? brief.questions.map(({ id, text }) => ({ id, text })) : [];
           const decision = await this.supervisor.decide(
             {
@@ -580,14 +587,18 @@ export class AgentGraphWorkflow {
               description: decision.instruction,
               depends_on: decision.depends_on,
             };
+            const priorEvidence = research || decision.question_ids ? [...new Set(Object.values(done).flatMap(value => researchEvidenceKeys(value)))] : [];
             trace.supplement_count++;
             return {
               trace,
               steps: [...state.steps, step],
               decision: { action: "dispatch", task_ids: [step.id] },
+              ...(research ? { researchSupplementOrigins: { [step.id]: {
+                trigger: 'supervisor', ...(decision.question_ids ? {} : { prior_evidence: priorEvidence }),
+              } } } : {}),
               ...(decision.question_ids ? { researchSupplements: [...(state.researchSupplements ?? []), {
                 step_id: step.id, question_ids: decision.question_ids,
-                prior_evidence: [...new Set(Object.values(done).flatMap(value => researchEvidenceKeys(value)))],
+                prior_evidence: priorEvidence,
               }] } : {}),
             };
           }
@@ -609,6 +620,13 @@ export class AgentGraphWorkflow {
         "execute_step",
         wrap("execute_step", async (state: State & { stepId: string }) => {
           const step = state.steps.find((s) => s.id === state.stepId)!;
+          const supplement = state.researchSupplements?.find(item => item.step_id === step.id);
+          const origin = state.researchSupplementOrigins?.[step.id];
+          const round = origin ? {
+            id: step.id, trigger: origin.trigger,
+            round: state.steps.filter(item => state.researchSupplementOrigins[item.id]).findIndex(item => item.id === step.id) + 1,
+            question_ids: supplement?.question_ids ?? [],
+          } : undefined;
           const remaining = state.steps.filter(
             (s) => !Object.hasOwn(v2 ? activeStepOutputs(state.steps, state.outputs,
               Object.keys(state.invalidated ?? {}).filter((key) => state.invalidated[key]), state.base) : state.outputs, s.id),
@@ -627,7 +645,11 @@ export class AgentGraphWorkflow {
             research && step.capability === 'search' && !state.researchSupplements?.some(item => item.step_id === step.id) ? 8 : SUPPLEMENT_TURNS,
             Math.floor((limit - budget.execution_turns) / size),
           );
-          if (turns < 1) throw new BadRequestException("剩余执行预算不足");
+          if (turns < 1) {
+            if (round) publishSupplement({ ...round, round: undefined, status: 'skipped', reason: 'budget' });
+            throw new BadRequestException("剩余执行预算不足");
+          }
+          if (round) publishSupplement({ ...round, status: 'running' });
           emit("step", {
             id: step.id,
             description: step.description,
@@ -639,6 +661,8 @@ export class AgentGraphWorkflow {
           } catch (error) {
             signal.throwIfAborted();
             const failure = agentFailure(error);
+            if (round) publishSupplement({ ...round, status: 'failed',
+              ...(failure.code === 'AGENT_BUDGET_EXCEEDED' ? { reason: 'budget' } : {}) });
             emit("step", {
               id: step.id,
               description: step.description,
@@ -654,14 +678,24 @@ export class AgentGraphWorkflow {
               },
             };
           }
-          if (result.result.kind === "clarification")
+          if (result.result.kind === "clarification") {
+            if (round) publishSupplement({ ...round, status: 'waiting' });
             return { questions: { [step.id]: result.result } };
+          }
           if (result.result.kind !== "answer")
             throw new BadRequestException("步骤交付类型无效");
           const previousOutput = Object.hasOwn(state.outputs, step.id) ? state.outputs[step.id] : undefined;
           const version = typeof previousOutput === 'object' ? previousOutput.version + 1 : 1;
           const key = v2 ? stepArtifactKey(step.id, version) : `step:${step.id}`;
           await repo.saveArtifact(id, generation, key, result);
+          if (round) {
+            const previous = new Set(supplement?.prior_evidence ?? origin?.prior_evidence ?? []);
+            const hasNewEvidence = (question?: string) => researchEvidenceKeys(result, question).some(value => !previous.has(value));
+            const questions = round.question_ids.map(question_id => ({ question_id, new_evidence: hasNewEvidence(question_id) }));
+            const hasEvidence = questions.length ? questions.some(question => question.new_evidence) : hasNewEvidence();
+            publishSupplement({ ...round, status: 'done', reason: hasEvidence ? 'new_evidence' : 'no_new_evidence',
+              questions, searches: result.research_progress?.searches, search_stop: result.research_progress?.stop_reason });
+          }
           emit("step", {
             id: step.id,
             description: step.description,
@@ -770,7 +804,7 @@ export class AgentGraphWorkflow {
             const previous = recoveryV2 && state.researchReview
               ? await repo.artifact<ResearchReview>(id, state.researchReview) : undefined;
             const stalled = stalledResearchQuestions(state.researchSupplements ?? [], dependencies);
-            const eligibleQuestionIds = recoveryV2 && supplementFits(state, researchChapterCount(request, researchSkill!, brief, result.result),
+            const eligibleQuestionIds = recoveryV2 && !supplementBlock(state, researchChapterCount(request, researchSkill!, brief, result.result),
               verificationRequestEstimate({ candidate: result.result, candidate_version: state.candidateVersion, request: environment(state).request,
                 citations: observed.citations, evidence: observed.evidence }, RESEARCH_BATCH_CHARS), true)
               ? brief.questions.filter(question => !stalled.has(question.id)).map(question => question.id) : [];
@@ -933,13 +967,22 @@ export class AgentGraphWorkflow {
         let researchQuestionIds: string[] = [];
         if (research && state.researchReview) {
           let coverage = await repo.artifact<StoredResearchReview>(id, state.researchReview);
-          if (recoveryV2 && (report.recovery.action === 'research' || report.passed && coverage.recovery.action === 'research')) {
+          const wantsResearch = report.recovery.action === 'research' || report.passed && coverage.recovery.action === 'research';
+          if (recoveryV2 && (wantsResearch || coverage.completeness === 'partial')) {
             const brief = await repo.artifact<ResearchBrief>(id, state.researchBrief);
-            const fits = supplementFits(state, researchChapterCount(request, researchSkill!, brief, candidate.result),
+            const blocked = supplementBlock(state, researchChapterCount(request, researchSkill!, brief, candidate.result),
               verificationRequestEstimate(verificationInput, RESEARCH_BATCH_CHARS), false);
-            if (report.passed) {
-              const stalled = stalledResearchQuestions(state.researchSupplements ?? [], dependencies);
-              researchQuestionIds = fits ? coverage.recovery.question_ids!.filter(question => !stalled.has(question)) : [];
+            const stalled = stalledResearchQuestions(state.researchSupplements ?? [], dependencies);
+            const unresolved = wantsResearch
+              ? report.passed ? coverage.recovery.question_ids ?? [] : questionsForFailedClaims(report, coverage)
+              : coverage.items.filter(item => item.status !== 'covered').map(item => item.question_id);
+            const withoutEvidence = unresolved.filter(question => stalled.has(question));
+            const skipReason = unresolved.length && withoutEvidence.length === unresolved.length
+              ? 'no_new_evidence' : blocked;
+            if (unresolved.length && skipReason) publishSupplement({ id: `skip:${state.candidateVersion}`, status: 'skipped',
+              reason: skipReason, question_ids: unresolved });
+            if (wantsResearch && report.passed) {
+              researchQuestionIds = blocked ? [] : coverage.recovery.question_ids!.filter(question => !stalled.has(question));
               const targets = researchQuestionIds;
               if (!targets.length) {
                 coverage = { ...coverage, ...stopResearchSupplement(coverage) };
@@ -952,8 +995,8 @@ export class AgentGraphWorkflow {
               // Artifact keys are immutable. Publish the applied decision under a separate key.
               researchReview = `${state.researchReview}:decision:${contentHash(coverage.recovery)}`;
               await saveResearchReview(researchReview, coverage);
-            } else {
-              researchQuestionIds = fits && !state.trace.supplement_count ? questionsForFailedClaims(report, coverage) : [];
+            } else if (wantsResearch) {
+              researchQuestionIds = !blocked && !state.trace.supplement_count ? questionsForFailedClaims(report, coverage) : [];
               if (!researchQuestionIds.length) report.recovery = { ...report.recovery, action: 'repair',
                 instruction: `${report.recovery.instruction}\n补查不可用。按现有证据更正或移除未核实结论，逐项说明剩余缺口。` };
             }
@@ -1025,10 +1068,15 @@ export class AgentGraphWorkflow {
           const step = { id: stepId, capability: 'search' as const,
             description: report.recovery.instruction, depends_on: Object.keys(done) };
           const trace = { ...state.trace, supplement_count: state.trace.supplement_count + 1 };
+          const priorEvidence = research ? [...new Set([...Object.values(done), await output(state.reviewed)].flatMap(value => researchEvidenceKeys(value)))] : [];
           return { ...common, trace, steps: [...state.steps, step],
+            ...(research ? { researchSupplementOrigins: { [step.id]: {
+              trigger: report.recovery.claim_ids.length ? 'verification' : 'coverage',
+              ...(targets?.length ? {} : { prior_evidence: priorEvidence }),
+            } } } : {}),
             ...(targets?.length ? { decision: { action: 'dispatch' as const, task_ids: [step.id] },
               researchSupplements: [...(state.researchSupplements ?? []), { step_id: step.id, question_ids: targets,
-              prior_evidence: [...new Set([...Object.values(done), await output(state.reviewed)].flatMap(value => researchEvidenceKeys(value)))] }] } : {}),
+              prior_evidence: priorEvidence }] } : {}),
             plan: state.plan ?? { goal: request.query, outline: [], constraints: [], steps: [step] } };
         }
         const invalidated = dependencyClosure(state.steps, report.recovery.step_ids);

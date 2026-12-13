@@ -50,6 +50,18 @@ import {
   type WorkerState,
 } from "./agent-runtime.types.js";
 
+function modelProgressStage(role: string, traceName?: string, workerRole?: string) {
+  if (traceName === 'research_repair' || traceName === 'evidence_repair') return 'revise';
+  if (role === 'coverage') return 'coverage';
+  if (role === 'critic') return 'verify';
+  if (role === 'classifier') return 'understand';
+  if (role === 'web_summary' || role === 'research_compressor' || traceName === 'context_compaction') return 'process';
+  if (role === 'plan' || workerRole === 'supervisor') return 'plan';
+  if (role === 'researcher' || workerRole === 'researcher') return 'research';
+  if (workerRole === 'reader') return 'read';
+  return 'write';
+}
+
 @Injectable()
 export class AgentRuntimeService {
   private readonly ajv = new Ajv({ strict: false, allErrors: true });
@@ -229,7 +241,16 @@ export class AgentRuntimeService {
             .slice(0, 16),
         },
       );
+      const stage = modelProgressStage(role, options.trace_name, environment.agent_role);
+      const publishModelProgress = (status: 'running' | 'done' | 'failed' | 'interrupted') => {
+        if (!environment.modelProgress) return;
+        environment.emit('model_progress', {
+          id: trace.span.span_id, stage, status, at_ms: Date.now(),
+          ...(trace.span.duration_ms === undefined ? {} : { duration_ms: trace.span.duration_ms }),
+        });
+      };
       try {
+        publishModelProgress('running');
         const response = await withAbort(
           this.llm.agentTurn(messages, tools, stageSignal, {
             ...callOptions,
@@ -254,10 +275,12 @@ export class AgentRuntimeService {
           completion_tokens: Number(response.usage.completion_tokens ?? 0),
         });
         trace.finish();
+        publishModelProgress('done');
         return response.message;
       } catch (error) {
-        await settle();
         trace.finish(error);
+        publishModelProgress(signal.aborted ? 'interrupted' : 'failed');
+        await settle();
         const failure = agentFailure(error, stageSignal);
         if (attempt >= (options.maxAttempts ?? 2) || stageSignal.aborted)
           throw error;

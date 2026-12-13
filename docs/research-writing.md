@@ -96,5 +96,5 @@ npm run eval:research-writing -- --research-recovery-v2 --out evals/results/rese
 | [P0 研究闭环与真实模型验证](research-recovery-change.md) | 闭环已实现，受控对照已通过，真实模型验证待完成 |
 | [P1 多页证据筛选和摘要](research-web-navigation-change.md) | 已实现并通过受控验收 |
 | [P2 调研报告结构](research-report-structure-change.md) | 已实现并通过受控验收 |
-| [P3 补查过程可见性](research-supplement-visibility-change.md) | 待实现 |
+| [P3 实时执行进度与补查时间线](research-supplement-visibility-change.md) | 已实现并通过受控验收 |
 | [已保存研究报告的局部修订](research-report-revision-change.md) | 已实现并通过同报告受控对照 |

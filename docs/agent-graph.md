@@ -35,6 +35,8 @@ AGENT_GRAPH_RETENTION_DAYS=7
 
 ## 编排与持久化
 
+前端事件处理、后端节点分工及兼容性验证见 [P1 文档助手与工作流重构](agent-architecture-refactor.md)。
+
 写作流程：prepare → make_plan → review_plan（可选 interrupt）→ decide_next → execute_step → compose → review_candidate → deliver。
 
 多步骤沿用 Supervisor 的派发、补查、澄清和汇总协议。研究结果使用原 WorkerHandoff 的事实、缺口、冲突及来源校验。共享检索实现仍采用 Wiki 优先和原文回退。每个图研究步骤最多一次搜索，可继续追读原文；主管最多追加一次研究，不扩大授权范围。

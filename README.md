@@ -138,6 +138,8 @@ MySQL 模式下，默认路径和 Graph 调度器通过数据库共享并发额�
 
 源码：[默认编排](src/ai/document-agent.service.ts)、[Supervisor](src/ai/agent-supervisor.service.ts)、[Worker](src/ai/agent-runtime.service.ts)、[图工作流](src/ai/graph/agent-graph.workflow.ts)、[检查点](src/ai/graph/mysql-checkpoint-saver.ts)、[证据核验](src/ai/evidence-verification.service.ts)、[研究写作](src/ai/research-writing.service.ts)。使用说明见[文档 Agent](docs/document-agent.md)和[前端 README](https://github.com/seren-spark/livedoc/blob/master/README.md#文档-agentplan-and-execute-与工具执行)。
 
+[P1 文档助手与工作流重构记录](docs/agent-architecture-refactor.md) 汇总前后端模块分工、会话恢复时序和回归结果。调整计划确认或补查去向时，先看[路由规则](src/ai/graph/graph-routing.ts)和[路由测试](tests/graph-routing.spec.ts)。调整事件持久化或预算时，查看[单次运行环境](src/ai/graph/graph-runtime.ts)。
+
 ## LLM Wiki + RAG 机制
 
 原始 RAG 检索证据，个人 LLM Wiki 复用审核后的稳定知识。两层统一通过 `search_knowledge_base` 调用，引用仍指向原文。

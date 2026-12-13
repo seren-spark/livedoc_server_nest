@@ -283,6 +283,12 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       INDEX ix_research_report_revisions_expiry(adopted_version, created_at),
       FOREIGN KEY (doc_id) REFERENCES research_reports(doc_id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    await this.ensureColumn('knowledge_documents', 'active_index_batch',
+      'ALTER TABLE knowledge_documents ADD COLUMN active_index_batch VARCHAR(96) NULL');
+    await this.query('CREATE TABLE IF NOT EXISTS agent_admission_lock (id TINYINT PRIMARY KEY) ENGINE=InnoDB');
+    await this.query('INSERT IGNORE INTO agent_admission_lock (id) VALUES (1)');
+    await this.ensureIndex('agent_runs', 'ix_agent_active_lease',
+      'CREATE INDEX ix_agent_active_lease ON agent_runs (lease_expires_at,completed_at,space_id,user_id)');
     await this.ensureColumn('article_comments', 'parent_comment_id',
       'ALTER TABLE article_comments ADD COLUMN parent_comment_id VARCHAR(64) NULL');
     await this.ensureColumn('article_comments', 'deleted_at',

@@ -322,7 +322,10 @@ export class DocumentImportsService {
 
   async claimNext(workerId: string): Promise<ImportJobRecord | null> {
     const claimed = await this.jobStore.claimNext(workerId);
-    if (claimed) await this.patch(claimed.import_id, { status: 'parsing', progress: 15, stage: '解析文档结构', error: null });
+    if (claimed && !(await this.workerPatch(claimed, { status: 'parsing', progress: 15, stage: '解析文档结构', error: null }))) {
+      await this.finishJob(claimed, 'canceled', 'Import replaced');
+      return null;
+    }
     return claimed;
   }
 
@@ -334,15 +337,42 @@ export class DocumentImportsService {
     return this.jobStore.ownsLease(job.job_id, job.worker_id, job.generation);
   }
 
-  async succeed(job: ImportJobRecord): Promise<void> { await this.finishJob(job, 'succeeded', null); }
+  /** Progress and terminal state belong to the latest, still leased attempt only. */
+  async workerPatch(job: ImportJobRecord, values: Partial<DocumentImportRecord>,
+    finish?: 'succeeded' | 'failed' | 'retry_wait', nextRunAt = job.next_run_at): Promise<boolean> {
+    const now = new Date();
+    if (this.database.importJobsEnabled) return this.database.transaction(async manager => {
+      const [owned] = await manager.query(
+        `SELECT j.job_id FROM document_import_jobs j JOIN document_imports d
+           ON d.import_id=j.import_id AND d.latest_job_id=j.job_id
+         WHERE j.job_id=? AND j.worker_id=? AND j.generation=? AND j.status='running'
+           AND j.lease_expires_at>UTC_TIMESTAMP(6) AND d.status<>'canceled' FOR UPDATE`,
+        [job.job_id, job.worker_id, job.generation]);
+      if (!owned) return false;
+      await this.repository.patch(job.import_id, values, now, manager);
+      if (finish) await manager.query(
+        `UPDATE document_import_jobs SET status=?, error=?, next_run_at=?, worker_id=NULL,
+           lease_expires_at=NULL, finished_at=?, updated_at=? WHERE job_id=?`,
+        [finish, values.error ?? null, nextRunAt, finish === 'retry_wait' ? null : now, now, job.job_id]);
+      return true;
+    });
+    const record = this.imports.get(job.import_id);
+    const active = this.jobs.get(job.job_id);
+    if (!record || record.latest_job_id !== job.job_id || record.status === 'canceled' ||
+        active?.status !== 'running' || active.generation !== job.generation ||
+        active.worker_id !== job.worker_id || !active.lease_expires_at || active.lease_expires_at <= now) return false;
+    this.imports.set(job.import_id, { ...record, ...values, updated_at: now });
+    if (finish) await this.finishJob(job, finish, values.error ?? null, nextRunAt);
+    return true;
+  }
 
   async fail(job: ImportJobRecord, error: string): Promise<void> {
     const terminal = job.attempts >= job.max_attempts;
     const status = terminal ? 'failed' : 'retry_wait';
     const delays = [30, 120, 600];
     const delay = delays[Math.min(Math.max(job.attempts - 1, 0), delays.length - 1)]!;
-    await this.finishJob(job, status, error, new Date(Date.now() + delay * 1000));
-    await this.patch(job.import_id, { status, stage: terminal ? '解析失败' : '等待重试', error: error.slice(0, 2000) });
+    await this.workerPatch(job, { status, stage: terminal ? '解析失败' : '等待重试', error: error.slice(0, 2000) },
+      status, new Date(Date.now() + delay * 1000));
   }
 
   async remove(importId: string): Promise<void> {

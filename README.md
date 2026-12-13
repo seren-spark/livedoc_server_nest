@@ -134,7 +134,7 @@ Graph v2 支持写作 Skill、个人偏好和会话约束。选择「研究型�
 
 图任务要求 `METADATA_STORE=mysql` 并执行 `npm run db:migrate`，检查点、事件与产物持久化到 MySQL。控制请求携带 `request_id / expected_revision`，等待输入时还需匹配等待项；恢复受保留窗口、任务版本与来源校验约束。租约过期的运行转为 `interrupted`，由用户继续，避免宣称重启后自动续跑。
 
-默认路径数据库降级为内存时不能跨重启恢复。调用追踪保存耗时、模型、用量和版本哈希，不保存提示词、工具正文或凭证。
+MySQL 模式下，默认路径和 Graph 调度器通过数据库共享并发额度。数据库无法确认名额时，默认路径拒绝启动新任务。内存模式限流仅在单进程生效。调用追踪保存耗时、模型、用量和版本哈希，不保存提示词、工具正文或凭证。
 
 源码：[默认编排](src/ai/document-agent.service.ts)、[Supervisor](src/ai/agent-supervisor.service.ts)、[Worker](src/ai/agent-runtime.service.ts)、[图工作流](src/ai/graph/agent-graph.workflow.ts)、[检查点](src/ai/graph/mysql-checkpoint-saver.ts)、[证据核验](src/ai/evidence-verification.service.ts)、[研究写作](src/ai/research-writing.service.ts)。使用说明见[文档 Agent](docs/document-agent.md)和[前端 README](https://github.com/seren-spark/livedoc/blob/master/README.md#文档-agentplan-and-execute-与工具执行)。
 
@@ -249,6 +249,16 @@ flowchart LR
 | Articles / Observability    | 发布与互动；追踪、反馈与指标                            |
 
 模型在 Worker Thread 中加载。Qdrant 使用 `dense / sparse` 命名向量，collection 由 `QDRANT_COLLECTION` 指定。分块与重新索引见[结构分块说明](docs/MARKDOWN_CHUNKING.md)。
+
+## P0 稳定性改造
+
+升级前请备份业务库，停止旧版 API 和 Worker，执行 `npm run db:migrate`，再启动同版本的 API、索引和导入 Worker。迁移新增可空的 `active_index_batch`、并发控制表和租约索引。旧文档可沿用原索引，重新索引后启用批次校验。
+
+| 改造记录 | 核心行为 |
+| --- | --- |
+| [文档保存一致性与草稿恢复](docs/document-save-consistency.md) | 区分本地编辑与服务器版本，保存期间继续编辑会保留未提交修改 |
+| [后台任务租约与索引一致性](docs/worker-index-consistency.md) | 隔离重复领取的任务，按批次发布向量，巡检缺失后重建 |
+| [Agent 跨实例并发与反馈](docs/agent-distributed-admission.md) | 共享并发和频率上限，串行校验同一任务的反馈 |
 
 ## 验证
 

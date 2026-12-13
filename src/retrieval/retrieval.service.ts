@@ -45,6 +45,8 @@ export class RetrievalService {
   async indexDocument(
     document: DocumentIndexRequest,
     activate = true,
+    batch?: string,
+    signal?: AbortSignal,
   ): Promise<number> {
     const { chunks, passages } = await this.prepareChunksForEmbedding(
       document.doc_id,
@@ -57,12 +59,14 @@ export class RetrievalService {
     //这里是 同步 调用（没有 await），因为 Sparse 是本地基于词频计算的，不需要模型推理。
     const sparseVectors = passages.map((passage) => this.sparse.embedDocument(passage));
     //把 chunks、Dense 向量、Sparse 向量一起写入 Qdrant
+    signal?.throwIfAborted();
     await this.store.upsertChunks(
       document,
       chunks,
       vectors,
       sparseVectors,
       activate,
+      batch,
     );
     return chunks.length;
   }

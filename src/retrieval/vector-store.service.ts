@@ -82,6 +82,7 @@ export class VectorStoreService implements OnModuleInit {
       ["source_type", "keyword"],
       ["knowledge_layer", "keyword"],
       ["doc_id", "keyword"],
+      ["index_batch", "keyword"],
       ["document_version", "integer"],
       ["is_active", "bool"],
     ];
@@ -111,14 +112,15 @@ export class VectorStoreService implements OnModuleInit {
     vectors: number[][],
     sparseVectors: SparseEmbedding[],
     activate = true,
+    batch?: string,
   ): Promise<void> {
     const entries = chunks.map((chunk, index) => ({
       //为每个 chunk 生成唯一的 point ID
-      id: uuidV5(`${chunk.chunk_id}:v${document.document_version}`, uuidV5.URL),
+      id: uuidV5(`${chunk.chunk_id}:v${document.document_version}${batch ? ":" + batch : ""}`, uuidV5.URL),
       //Qdrant 的 named vectors。一个 point 同时有 dense 和 sparse 两个向量。
       vector: { dense: vectors[index]!, sparse: sparseVectors[index]! },
       //payload 存元数据：doc_id、visibility、team_id、space_id、chunk content、is_active 等
-      payload: { ...buildPayload(document, chunk), is_active: activate },
+      payload: { ...buildPayload(document, chunk), ...(batch ? { index_batch: batch } : {}), is_active: activate },
     }));
     //如果配置 Qdrant，批量 upsert；否则存内存 Map
     if (this.config.vectorStore === "qdrant") {
@@ -242,6 +244,66 @@ export class VectorStoreService implements OnModuleInit {
     }
     for (const item of this.points.values())
       if (item.payload.doc_id === docId) item.payload.is_active = false;
+  }
+
+  // Batch publication never switches off another attempt. The catalog commits the
+  // readable batch; only post-commit reconciliation may remove older points.
+  async publishBatch(docId: string, batch: string): Promise<void> {
+    if (this.config.vectorStore === 'qdrant') {
+      await this.qdrant.setPayload(this.config.qdrantCollection, {
+        wait: true, payload: { is_active: true },
+        filter: { must: [{ key: 'doc_id', match: { value: docId } }, { key: 'index_batch', match: { value: batch } }] },
+      });
+      return;
+    }
+    for (const { payload } of this.points.values())
+      if (payload.doc_id === docId && payload.index_batch === batch) payload.is_active = true;
+  }
+
+  async countBatch(docId: string, batch: string): Promise<number> {
+    if (this.config.vectorStore === 'qdrant') {
+      const result = await this.qdrant.count(this.config.qdrantCollection, {
+        exact: true, filter: { must: [
+          { key: 'doc_id', match: { value: docId } }, { key: 'index_batch', match: { value: batch } },
+          { key: 'is_active', match: { value: true } },
+        ] },
+      });
+      return result.count;
+    }
+    let count = 0;
+    for (const { payload } of this.points.values())
+      if (payload.doc_id === docId && payload.index_batch === batch && payload.is_active) count++;
+    return count;
+  }
+
+  /** Snapshot exact retired IDs so a delayed cleanup cannot match a later publication. */
+  async pruneBatches(docId: string, version: number, keep: string): Promise<void> {
+    if (this.config.vectorStore === 'qdrant') {
+      const page = await this.qdrant.scroll(this.config.qdrantCollection, {
+        limit: 256, with_payload: false, with_vector: false,
+        filter: {
+          must: [{ key: 'doc_id', match: { value: docId } }, { key: 'document_version', range: { lte: version } }],
+          must_not: [{ key: 'index_batch', match: { value: keep } }],
+        },
+      });
+      if (page.points.length) await this.qdrant.delete(this.config.qdrantCollection,
+        { wait: true, points: page.points.map(p => p.id) });
+      return;
+    }
+    for (const [key, { payload }] of this.points)
+      if (payload.doc_id === docId && payload.document_version <= version && payload.index_batch !== keep)
+        this.points.delete(key);
+  }
+
+  async deleteBatch(docId: string, batch: string): Promise<void> {
+    if (this.config.vectorStore === 'qdrant') {
+      await this.qdrant.delete(this.config.qdrantCollection, {
+        wait: true, filter: { must: [{ key: 'doc_id', match: { value: docId } }, { key: 'index_batch', match: { value: batch } }] },
+      });
+      return;
+    }
+    for (const [key, { payload }] of this.points)
+      if (payload.doc_id === docId && payload.index_batch === batch) this.points.delete(key);
   }
 
   async activateDocumentVersion(docId: string, version: number): Promise<void> {

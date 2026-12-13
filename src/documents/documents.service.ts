@@ -6,6 +6,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import type { EntityManager } from 'typeorm';
 import type { DocumentCreateDto, DocumentUpdateDto } from '../common/dto.js';
@@ -192,6 +193,7 @@ export class DocumentsService {
     const nextTeamId = request.team_id !== undefined ? request.team_id : current.team_id;
     this.assertTeamTarget(nextVisibility, nextTeamId, context);
     const indexedChanged =
+      (request.editor_content !== undefined && !isDeepStrictEqual(request.editor_content, current.editor_content)) ||
       (request.title !== undefined && request.title !== current.title) ||
       (request.content !== undefined && request.content !== current.content) ||
       (request.visibility !== undefined && request.visibility !== current.visibility) ||
@@ -271,6 +273,19 @@ export class DocumentsService {
     else this.records.delete(id);
   }
 
+  async nextPublishedIndex(after: string) {
+    if (this.database.metadataEnabled) {
+      const [row] = await this.database.query<{ doc_id: string }>(
+        `SELECT doc_id FROM knowledge_documents WHERE doc_id>? AND deleted_at IS NULL
+          AND index_status='ready' AND active_index_version=document_version AND active_index_batch IS NOT NULL
+          ORDER BY doc_id LIMIT 1`, [after]);
+      return row ? this.get(row.doc_id) : null;
+    }
+    return [...this.records.values()].filter(d => d.doc_id > after && !d.deleted_at &&
+      d.index_status === 'ready' && d.active_index_version === d.document_version && d.active_index_batch)
+      .sort((a,b) => a.doc_id < b.doc_id ? -1 : 1)[0] ?? null;
+  }
+
   async activateCurrent(docId: string, version: number, activate: (manager?: import('typeorm').EntityManager) => Promise<void>): Promise<boolean> {
     if (this.database.metadataEnabled) return this.database.transaction(async manager => {
       const rows = await manager.query('SELECT document_version,deleted_at FROM knowledge_documents WHERE doc_id=? FOR UPDATE', [docId]);
@@ -299,27 +314,50 @@ export class DocumentsService {
    * @param docId 文档 ID
    * @param jobId 索引任务 ID
    */
-  async markQueued(docId: string, jobId: string): Promise<void> {
+  async markQueued(docId: string, jobId: string, version?: number): Promise<void> {
+    if (this.database.metadataEnabled && this.database.indexJobsEnabled) {
+      // A fast worker may already have committed. Do not regress a finished
+      // document to queued or copy a stale publication pointer back onto it.
+      await this.database.query(
+        `UPDATE knowledge_documents d JOIN index_jobs j ON j.doc_id=d.doc_id AND j.document_version=d.document_version
+         SET d.index_status=IF(j.status='running','indexing','queued'), d.latest_index_job_id=j.job_id,
+             d.index_error=NULL, d.updated_at=UTC_TIMESTAMP(6)
+         WHERE d.doc_id=? AND j.job_id=? AND j.status IN ('queued','running','retry_wait') AND d.deleted_at IS NULL`,
+        [docId, jobId]);
+      return;
+    }
     await this.patchState(docId, {
       index_status: 'queued',
       latest_index_job_id: jobId,
       index_error: null,
       updated_at: new Date(),
-    });
+    }, version);
   }
 
-  async markIndexing(docId: string, version?: number): Promise<void> {
-    await this.patchState(docId, { index_status: 'indexing', index_error: null, updated_at: new Date() }, version);
+  async markIndexing(docId: string, version?: number, jobId?: string, generation?: number): Promise<boolean> {
+    if (this.database.metadataEnabled && this.database.indexJobsEnabled && jobId) {
+      const result = await this.database.source.query(
+        `UPDATE knowledge_documents d JOIN index_jobs j ON j.doc_id=d.doc_id AND j.document_version=d.document_version
+         SET d.index_status='indexing', d.latest_index_job_id=j.job_id, d.index_error=NULL, d.updated_at=UTC_TIMESTAMP(6)
+         WHERE d.doc_id=? AND j.job_id=? AND j.generation=? AND j.status='running'
+           AND j.lease_expires_at>UTC_TIMESTAMP(6) AND d.deleted_at IS NULL`, [docId, jobId, generation]);
+      return result.affectedRows === 1;
+    }
+    await this.patchState(docId, { index_status: 'indexing', index_error: null, updated_at: new Date(),
+      ...(jobId ? { latest_index_job_id: jobId } : {}) }, version);
+    return true;
   }
 
-  async markReady(docId: string, chunkCount: number, version: number, manager?: import('typeorm').EntityManager): Promise<void> {
+  async markReady(docId: string, chunkCount: number, version: number, manager?: EntityManager, batch?: string, jobId?: string): Promise<void> {
     if(manager) {
-      await manager.query("UPDATE knowledge_documents SET index_status='ready',active_index_version=?,chunk_count=?,indexed_at=NOW(6),index_error=NULL WHERE doc_id=? AND document_version=? AND deleted_at IS NULL",[version,chunkCount,docId,version]);
+      await manager.query("UPDATE knowledge_documents SET index_status='ready',active_index_version=?,active_index_batch=?,latest_index_job_id=COALESCE(?,latest_index_job_id),chunk_count=?,indexed_at=NOW(6),index_error=NULL WHERE doc_id=? AND document_version=? AND deleted_at IS NULL",[version,batch ?? null,jobId ?? null,chunkCount,docId,version]);
       return;
     }
     await this.patchState(docId, {
       index_status: 'ready',
       active_index_version: version,
+      active_index_batch: batch ?? null,
+      ...(jobId ? { latest_index_job_id: jobId } : {}),
       chunk_count: chunkCount,
       indexed_at: new Date(),
       index_error: null,
@@ -327,8 +365,15 @@ export class DocumentsService {
     }, version);
   }
 
-  async markFailed(docId: string, error: string): Promise<void> {
-    await this.patchState(docId, { index_status: 'failed', index_error: error.slice(0, 2000), updated_at: new Date() });
+  async markFailed(docId: string, error: string, version?: number, jobId?: string): Promise<void> {
+    if (this.database.metadataEnabled && jobId) {
+      await this.database.query(
+        `UPDATE knowledge_documents SET index_status='failed',index_error=?,updated_at=UTC_TIMESTAMP(6)
+         WHERE doc_id=? AND document_version=? AND latest_index_job_id=? AND deleted_at IS NULL`,
+        [error.slice(0, 2000), docId, version, jobId]);
+      return;
+    }
+    await this.patchState(docId, { index_status: 'failed', index_error: error.slice(0, 2000), updated_at: new Date() }, version);
   }
 
   assertAccess(record: DocumentRecord, context: AccessContext): void {

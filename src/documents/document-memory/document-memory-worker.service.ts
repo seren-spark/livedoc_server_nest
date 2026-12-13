@@ -1,3 +1,4 @@
+import { startLeaseHeartbeat } from '../../jobs/lease-heartbeat.js';
 import { Injectable } from "@nestjs/common";
 import { createHash } from "node:crypto";
 import { getEncoding, type Tiktoken } from "js-tiktoken";
@@ -39,6 +40,7 @@ export class DocumentMemoryWorkerService {
     if (!this.config.documentMemoryEnabled) return false;
     const job = await this.jobs.claimNext(workerId);
     if (!job) return false;
+    const lease = startLeaseHeartbeat(job.lease_expires_at!, () => this.jobs.heartbeat(job));
     try {
       //如果版本不一致，直接标记 superseded（过期作废），不浪费 LLM 调用。
       const document = await this.documents.get(job.doc_id);
@@ -81,6 +83,7 @@ export class DocumentMemoryWorkerService {
       // 从文档中提取术语表 风格标签 全局设置
       const extracted = await this.extractBatches(selected);
       // 第二次版本检查 + 写入记忆
+      if (lease.signal.aborted) return true;
       const latest = await this.documents.get(job.doc_id);
       if (
         !latest || latest.deleted_at || latest.document_version !== job.document_version ||
@@ -109,6 +112,7 @@ export class DocumentMemoryWorkerService {
       });
       await this.jobs.succeed(job);
     } catch (error) {
+      if (lease.signal.aborted || !(await this.jobs.isActive(job))) return true;
       const message = error instanceof Error ? error.message : String(error);
       const terminal = await this.jobs.fail(job, message);
       if (terminal) await this.profiles.markFailed(job.doc_id, message);
@@ -116,6 +120,8 @@ export class DocumentMemoryWorkerService {
         const document = await this.documents.get(job.doc_id);
         if (document) await this.profiles.markPending(document);
       }
+    } finally {
+      lease.stop();
     }
     return true;
   }

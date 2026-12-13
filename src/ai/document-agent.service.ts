@@ -1,3 +1,4 @@
+import { admissionLimit } from './agent-admission.js';
 import { ConversationConstraintsService, agentMemoryDocumentId, type ConstraintTurn } from './conversation-constraints.service.js';
 import { WritingSkillsService } from './writing-skills.service.js';
 import type { WritingSkillSnapshot } from './writing-skills.types.js';
@@ -30,7 +31,6 @@ import {
   Injectable,
   NotFoundException,
   ServiceUnavailableException,
-  HttpException,
 } from "@nestjs/common";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -265,24 +265,13 @@ export class DocumentAgentService {
       throw new ServiceUnavailableException("请配置模型后使用文档 Agent");
     const admissionKey = `${context.space_id}:${context.user_id}`;
     const now = Date.now();
-    const times = (this.admissions.get(admissionKey) ?? []).filter(
-      (t) => now - t < 60000,
-    );
-    if (
-      this.active.size >= this.config.agentMaxConcurrentRuns ||
-      this.active.has(admissionKey) ||
-      times.length >= 10
-    )
-      throw new HttpException(
-        {
-          code: "AGENT_RATE_LIMIT",
-          message: "已有任务执行中或达到每分钟任务限额",
-          retry_after: 60,
-        },
-        429,
-      );
-    this.active.add(admissionKey);
-    this.admissions.set(admissionKey, [...times, now]);
+    if (!this.audit.distributedAdmission) {
+      const times = (this.admissions.get(admissionKey) ?? []).filter(t => now - t < 60000);
+      if (this.active.size >= this.config.agentMaxConcurrentRuns || this.active.has(admissionKey) || times.length >= 10)
+        throw admissionLimit();
+      this.active.add(admissionKey);
+      this.admissions.set(admissionKey, [...times, now]);
+    }
     const run: AgentRunRecord = {
       run_id: randomUUID(),
       request_id: request.request_id,
@@ -472,7 +461,7 @@ export class DocumentAgentService {
       }
     };
     try {
-      await this.audit.begin(run);
+      await this.audit.begin(run, this.config.agentMaxConcurrentRuns, this.config.agentTimeoutSeconds);
     } catch (error) {
       this.active.delete(admissionKey);
       throw error;
@@ -1241,7 +1230,7 @@ export class DocumentAgentService {
         "failed",
         "stopped",
       ].includes(run.status) &&
-      !this.audit.isActive(id)
+      !this.audit.isActive(id) && !run.lease_expires_at_active
     )
       return { ...run, status: "interrupted" };
     return run;
@@ -1258,7 +1247,7 @@ export class DocumentAgentService {
         "failed",
         "stopped",
       ].includes(run.status) &&
-      !this.audit.isActive(id);
+      !this.audit.isActive(id) && !run.lease_expires_at_active;
     return {
       ...run,
       payload,
@@ -1312,7 +1301,16 @@ export class DocumentAgentService {
     context: AccessContext,
     input: { action: string; edit_id?: string; document_id?: string },
   ) {
-    const run = await this.audit.get(id, context);
+    if (input.action === 'created' && input.document_id)
+      await this.documents.getAccessible(input.document_id, context);
+    const run = await this.audit.mutateFeedback(id, context, current => this.applyFeedback(current, input));
+    if (input.action === 'helpful' || input.action === 'incorrect')
+      await this.wiki.answerFeedback(run, context, input.action);
+    return ['helpful', 'incorrect'].includes(input.action)
+      ? { status: run.status, feedback: input.action } : { status: run.status };
+  }
+
+  private applyFeedback(run: AgentRunRecord, input: { action: string; edit_id?: string; document_id?: string }) {
     if (["helpful", "incorrect"].includes(input.action)) {
       if (
         run.status !== "completed" ||
@@ -1326,10 +1324,8 @@ export class DocumentAgentService {
         input.action !== "incorrect"
       )
         throw new ConflictException("已标记有误，请重新提问以生成新回答");
-      const action = input.action as "helpful" | "incorrect";
-      await this.audit.recordAnswerFeedback(id, context, action);
-      await this.wiki.answerFeedback(run, context, action);
-      return { status: run.status, feedback: action };
+      run.payload.feedback = { ...run.payload.feedback, answer: input.action };
+      return;
     }
     if (
       !["awaiting_review", "completed"].includes(run.status) ||
@@ -1354,8 +1350,6 @@ export class DocumentAgentService {
       input.document_id !== run.payload.document_id
     )
       throw new BadRequestException("文稿标识不匹配");
-    if (input.action === "created")
-      await this.documents.getAccessible(input.document_id!, context);
     const feedback = run.payload.feedback ?? {};
     const previous = feedback[input.edit_id ?? "document"];
     if (
@@ -1374,7 +1368,6 @@ export class DocumentAgentService {
         ))
     )
       run.status = "completed";
-    await this.audit.update(run);
-    return { status: run.status };
+
   }
 }

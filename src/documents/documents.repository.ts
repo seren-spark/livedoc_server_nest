@@ -17,7 +17,7 @@ export type KnowledgeDocumentVersion = Pick<DocumentRecord,
 
 const DOCUMENT_COLUMNS = `category_id,deleted_at,delete_batch_id,doc_id,space_id,title,content,visibility,source_type,tags,team_id,
   owner_id,url,editor_content,source_import_id,document_version,index_status,
-  active_index_version,latest_index_job_id,chunk_count,indexed_at,index_error,created_at,updated_at`;
+  active_index_version,active_index_batch,latest_index_job_id,chunk_count,indexed_at,index_error,created_at,updated_at`;
 
 export class DocumentsRepository {
   constructor(private readonly database: DatabaseService) {}
@@ -265,6 +265,7 @@ export function mapDocumentRow(row: Record<string, unknown>): DocumentRecord {
     source_import_id: row.source_import_id == null ? null : String(row.source_import_id),
     document_version: Number(row.document_version),
     index_status: row.index_status as DocumentRecord['index_status'],
+    active_index_batch: row.active_index_batch == null ? null : String(row.active_index_batch),
     active_index_version: row.active_index_version == null ? null : Number(row.active_index_version),
     latest_index_job_id: row.latest_index_job_id == null ? null : String(row.latest_index_job_id),
     chunk_count: Number(row.chunk_count),

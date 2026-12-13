@@ -28,7 +28,8 @@ export class DocumentCatalog {
       return (
         record &&
         canAccessDocument(record, context) &&
-        record.active_index_version === Number(hit.payload.document_version)
+        record.active_index_version === Number(hit.payload.document_version) &&
+        (record.active_index_batch ?? null) === (hit.payload.index_batch ?? null)
       );
     });
   }

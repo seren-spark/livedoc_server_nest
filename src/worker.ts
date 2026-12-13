@@ -21,7 +21,12 @@ const stop = () => {
 process.once('SIGINT', stop);
 process.once('SIGTERM', stop);
 // 无限循环 ，不断调用 worker.runOnce(workerId) 。
+let nextReconciliation = 0;
 while (!closing) {
+  if (Date.now() >= nextReconciliation) {
+    nextReconciliation = Date.now() + 10_000;
+    await worker.reconcileOnce().catch(error => console.warn('Index reconciliation deferred', error));
+  }
   const results = await Promise.allSettled([
     worker.runOnce(workerId),
     memoryWorker.runOnce(`${workerId}-memory`),

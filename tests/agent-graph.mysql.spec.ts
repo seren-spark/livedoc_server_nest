@@ -15,6 +15,14 @@ import { randomUUID } from "node:crypto";
 import { bootstrap } from "../src/main.js";
 import { LlmService } from "../src/ai/llm.service.js";
 import { AgentRuntimeService } from "../src/ai/agent-runtime.service.js";
+import { AgentAuditService, type AgentRunRecord } from '../src/ai/agent-audit.service.js';
+import { DocumentAgentService } from '../src/ai/document-agent.service.js';
+import { DocumentImportsService } from '../src/document-imports/document-imports.service.js';
+import { IndexWorkerService } from '../src/indexing/index-worker.service.js';
+import { IndexJobsService } from '../src/indexing/index-jobs.service.js';
+import { VectorStoreService } from '../src/retrieval/vector-store.service.js';
+import { DocumentCatalog } from '../src/database/document-catalog.js';
+import { toIndexRequest } from '../src/documents/document.types.js';
 import { AgentGraphService } from "../src/ai/graph/agent-graph.service.js";
 import {
   AgentRunRepository,
@@ -238,6 +246,154 @@ suite("LangGraph through real MySQL and HTTP", () => {
       .send(body);
     return { response, body };
   };
+
+  const direct = (): AgentRunRecord => ({
+    run_id: randomUUID(), request_id: randomUUID(), conversation_id: randomUUID(),
+    mode: 'agent', user_id: aliceContext.user_id, space_id: aliceContext.space_id,
+    status: 'routing', payload: { feedback: {} },
+  });
+
+  test('P0 direct replicas share admission, Graph waits and duplicate requests stay fenced', async () => {
+    const db = app.get(DatabaseService);
+    const a = new AgentAuditService(db), b = new AgentAuditService(db);
+    const runs = [direct(), direct()];
+    const results = await Promise.allSettled([a.begin(runs[0]!), b.begin(runs[1]!)]);
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    const active = runs[results.findIndex(r => r.status === 'fulfilled')]!;
+    await expect(b.begin({ ...direct(), user_id: 'bob' }, 1)).rejects.toMatchObject({ status: 429 });
+    await expect(b.begin({ ...direct(), request_id: active.request_id })).rejects.toMatchObject({ status: 409 });
+    await create();
+    expect(await repo.claim()).toBeNull();
+    active.status = 'completed';
+    await a.update(active);
+    expect(await repo.claim()).toMatchObject({ status: 'running' });
+    await expect(b.begin(direct())).rejects.toMatchObject({ status: 429 });
+  });
+
+  test('P0 concurrent creators cannot take an eleventh slot within the same minute', async () => {
+    const db = app.get(DatabaseService);
+    const a = new AgentAuditService(db);
+    for (let i = 0; i < 9; i++) {
+      const run = direct();
+      await a.begin(run);
+      run.status = 'completed';
+      await a.update(run);
+    }
+    const outcomes = await Promise.all([1,2].map(() => api.post('/ai/agent/runs')
+      .set('Authorization', 'Bearer ' + alice)
+      .send({ ...request('agent'), request_id: randomUUID(), conversation_id: randomUUID() })));
+    expect(outcomes.map(result => result.status).sort()).toEqual([202,429]);
+    const [count] = await db.query<{total:number}>('SELECT COUNT(*) AS total FROM agent_runs WHERE user_id=?',[aliceContext.user_id]);
+    expect(Number(count!.total)).toBe(10);
+    await expect(a.begin(direct())).rejects.toMatchObject({ status:429 });
+  });
+
+  test('P0 rich-text-only changes advance the version and reject stale writes', async () => {
+    const docs = app.get(DocumentsService);
+    const doc = await docs.create({ title:'格式',content:'正文',visibility:'private',source_type:'note',
+      tags:[],asset_ids:[],index_now:false }, aliceContext);
+    const patch = { expected_version:1, editor_content:{type:'doc',content:[{type:'paragraph'}]} };
+    expect(await docs.update(doc.doc_id,patch,aliceContext)).toMatchObject({document_version:2});
+    await expect(docs.update(doc.doc_id,patch,aliceContext)).rejects.toMatchObject({status:409});
+  });
+
+  test('P0 parallel feedback keeps independent edits and refuses conflicting final decisions', async () => {
+    const db = app.get(DatabaseService);
+    const a = new AgentAuditService(db), b = new AgentAuditService(db);
+    const run = direct();
+    await a.begin(run);
+    run.status = 'awaiting_review';
+    run.payload = { feedback: {}, result_kind:'edits', edit_ids: ['A','B'] };
+    await a.update(run);
+    const agent = app.get(DocumentAgentService);
+    const decide = (audit: AgentAuditService, edit_id: string, action: string) =>
+      audit.mutateFeedback(run.run_id, aliceContext, current => agent['applyFeedback'](current, { action, edit_id }));
+    await Promise.all([decide(a,'A','accepted'), decide(b,'B','rejected')]);
+    await expect(decide(b,'A','rejected')).rejects.toMatchObject({ status:409 });
+    expect(await a.get(run.run_id, aliceContext)).toMatchObject({
+      status: 'completed', payload: { feedback: { A:'accepted', B:'rejected' } },
+    });
+  });
+
+  test('P0 an expired import cannot replace a completed preview after reassignment', async () => {
+    const db = app.get(DatabaseService);
+    const imports = app.get(DocumentImportsService);
+    const upload = await api.post('/document-imports').set('Authorization', 'Bearer ' + alice)
+      .attach('file', Buffer.from('%PDF-1.4\\nfixture'), { filename: 'lease.pdf', contentType:'application/pdf' })
+      .field('visibility','private').expect(202);
+    const old = (await imports.claimNext('worker'))!;
+    expect(old.import_id).toBe(upload.body.import_id);
+    await db.query('UPDATE document_import_jobs SET lease_expires_at=UTC_TIMESTAMP(6) WHERE job_id=?',[old.job_id]);
+    const current = (await imports.claimNext('worker'))!;
+    expect(await imports.workerPatch(current, { status:'review_ready', parsed_content:'new' }, 'succeeded')).toBe(true);
+    await imports.fail(old, 'old');
+    expect(await imports.require(current.import_id)).toMatchObject({ status:'review_ready', parsed_content:'new' });
+  });
+
+  test('P0 a delayed attempt cannot erase its successor and missing vectors trigger repair', async () => {
+    const db = app.get(DatabaseService);
+    expect(db.indexJobsEnabled).toBe(true);
+    const docs = app.get(DocumentsService), jobs = app.get(IndexJobsService);
+    const worker = app.get(IndexWorkerService), store = app.get(VectorStoreService);
+    const doc = await docs.create({ title: '改造验收', content: '目标问题的有效证据。', visibility: 'private',
+      source_type: 'note', tags: [], asset_ids: [], index_now: false }, aliceContext);
+    const job = await jobs.enqueue(toIndexRequest(doc), aliceContext);
+    await docs.markQueued(doc.doc_id,job.job_id);
+    const staged = deferred<void>(), release = deferred<void>();
+    const retrieval = app.get(RetrievalService);
+    const original = retrieval.indexDocument.bind(retrieval);
+    jest.spyOn(retrieval, 'indexDocument').mockImplementationOnce(async (...args) => {
+      const count = await original(...args);
+      staged.resolve();
+      await release.promise;
+      return count;
+    });
+    const first = worker.runOnce('same-worker',job.job_id);
+    await staged.promise;
+    await db.query('UPDATE index_jobs SET lease_expires_at=UTC_TIMESTAMP(6) WHERE job_id=?',[job.job_id]);
+    expect(await jobs.heartbeat(job.job_id,'same-worker',job.generation)).toBe(false);
+    try {
+      expect(await worker.runOnce('same-worker',job.job_id)).toMatchObject({status:'succeeded',attempts:2});
+    } finally { release.resolve(); }
+    await first;
+    const ready = await docs.require(doc.doc_id);
+    expect(ready.index_status).toBe('ready');
+    expect(ready.chunk_count).toBeGreaterThan(0);
+    expect(await store.countBatch(doc.doc_id,ready.active_index_batch!)).toBe(ready.chunk_count);
+    const hit = { pointId:'p',score:1,payload:{doc_id:doc.doc_id, document_version:1, index_batch:ready.active_index_batch} };
+    expect(await app.get(DocumentCatalog).readableHits([hit,{ ...hit,payload:{ ...hit.payload,index_batch:'stale' } }],aliceContext)).toEqual([hit]);
+    await store.deleteBatch(doc.doc_id, ready.active_index_batch!);
+    await worker.reconcileOnce(doc.doc_id);
+    const repair = await docs.require(doc.doc_id);
+    expect(repair.index_status).toBe('queued');
+    expect(repair.latest_index_job_id).not.toBe(job.job_id);
+    await worker.runOnce('repair',repair.latest_index_job_id!);
+    const restored = await docs.require(doc.doc_id);
+    expect(restored.index_status).toBe('ready');
+    expect(await store.countBatch(doc.doc_id, restored.active_index_batch!)).toBe(ready.chunk_count);
+  }, 30000);
+
+  test('P0 a failed catalog commit keeps the previous publication readable until retry', async () => {
+    const docs = app.get(DocumentsService), jobs = app.get(IndexJobsService);
+    const worker = app.get(IndexWorkerService), store = app.get(VectorStoreService);
+    const doc = await docs.create({ title: '原子发布', content: '上次成功发布的原文。', visibility: 'private',
+      source_type:'note', tags:[], asset_ids:[], index_now:false }, aliceContext);
+    const first = await jobs.enqueue(toIndexRequest(doc),aliceContext);
+    await worker.runOnce('worker', first.job_id);
+    const original = await docs.require(doc.doc_id);
+    const next = await jobs.enqueue(toIndexRequest(doc),aliceContext);
+    await docs.markQueued(doc.doc_id,next.job_id);
+    jest.spyOn(docs,'markReady').mockRejectedValueOnce(new Error('injected SQL rollback'));
+    expect(await worker.runOnce('worker', next.job_id)).toMatchObject({status:'retry_wait'});
+    expect((await docs.require(doc.doc_id)).active_index_batch).toBe(original.active_index_batch);
+    expect(await store.countBatch(doc.doc_id,original.active_index_batch!)).toBe(original.chunk_count);
+    await app.get(DatabaseService).query('UPDATE index_jobs SET next_run_at=UTC_TIMESTAMP(6) WHERE job_id=?',[next.job_id]);
+    expect(await worker.runOnce('worker', next.job_id)).toMatchObject({status:'succeeded'});
+    const ready = await docs.require(doc.doc_id);
+    expect(ready.active_index_batch).not.toBe(original.active_index_batch);
+    expect(await store.countBatch(doc.doc_id,original.active_index_batch!)).toBe(0);
+    expect(await store.countBatch(doc.doc_id,ready.active_index_batch!)).toBe(ready.chunk_count);
+  });
 
   test('claims both persisted workflow versions from the same queue', async () => {
     const previous = process.env.AGENT_GRAPH_VERSION;

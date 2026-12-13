@@ -62,12 +62,13 @@ export class DocumentImportsRepository {
     importId: string,
     values: Partial<DocumentImportRecord>,
     updatedAt: Date,
+    manager?: EntityManager,
   ): Promise<void> {
     const entries = Object.entries(values).filter(
       ([key]) => key !== 'assets' && PATCH_COLUMNS.has(key as keyof DocumentImportRecord),
     );
     if (!entries.length) return;
-    await this.database.query(
+    await (manager ?? this.database).query(
       `UPDATE document_imports SET ${entries.map(([key]) => `${key}=?`).join(',')},updated_at=? WHERE import_id=?`,
       [
         ...entries.map(([key, value]) => serializeImportValue(key, value)),

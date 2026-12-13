@@ -19,6 +19,7 @@ export interface DocumentRecord {
   assets?: unknown[]; // 对外响应中附带的图片/源文件资产。
   document_version: number; // 每次成功更新递增。
   index_status: IndexStatus; // pending/queued/indexing/ready/failed。
+  active_index_batch?: string | null;
   active_index_version: number | null; // 当前可被检索的版本。
   latest_index_job_id: string | null; // 最近索引任务 id。
   chunk_count: number; // active 版本切片数量。

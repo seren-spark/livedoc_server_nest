@@ -105,6 +105,20 @@ export class IndexJobsService {
     return this.store.ownsLease(jobId, workerId, generation);
   }
 
+  /** Called while the document row is locked. SQL job and catalog commit together. */
+  async commitPublication(job: IndexJobRecord, manager?: EntityManager): Promise<boolean> {
+    if (manager && this.database.indexJobsEnabled) {
+      const result = await manager.query(
+        `UPDATE index_jobs SET status='succeeded',dedupe_key=NULL,worker_id=NULL,lease_expires_at=NULL,
+           finished_at=UTC_TIMESTAMP(6),updated_at=UTC_TIMESTAMP(6),error=NULL
+         WHERE job_id=? AND worker_id=? AND generation=? AND status='running' AND lease_expires_at>UTC_TIMESTAMP(6)`,
+        [job.job_id, job.worker_id, job.generation]);
+      return result.affectedRows === 1;
+    }
+    const result = await this.succeed(job.job_id, job.worker_id!, job.generation);
+    return result.status === 'succeeded' && result.generation === job.generation;
+  }
+
   async succeed(jobId: string, workerId?: string, generation?: number): Promise<IndexJobRecord> {
     return this.finish(jobId, "succeeded", null, workerId, generation);
   }

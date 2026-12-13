@@ -19,11 +19,15 @@ process.once('SIGTERM', stop);
 let nextCleanup = 0;
 
 while (!closing) {
-  if (Date.now() >= nextCleanup) {
-    await imports.cleanupExpired();
-    nextCleanup = Date.now() + 3600_000;
+  try {
+    if (Date.now() >= nextCleanup) {
+      await imports.cleanupExpired();
+      nextCleanup = Date.now() + 3600_000;
+    }
+    if (await worker.runOnce(workerId)) continue;
+  } catch (error) {
+    console.warn('Import worker poll failed, retrying:', error instanceof Error ? error.message : 'Unknown error');
   }
-  const job = await worker.runOnce(workerId);
-  if (!job) await new Promise((resolve) => setTimeout(resolve, config.importWorkerPollSeconds * 1000));
+  await new Promise((resolve) => setTimeout(resolve, config.importWorkerPollSeconds * 1000));
 }
 await app.close();

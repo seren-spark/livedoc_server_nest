@@ -37,6 +37,8 @@ const child = spawn(
       RAG_RUNTIME_MODE: "test",
       GRAPH_MYSQL_TEST: "true",
       METADATA_STORE: "mysql",
+      INDEX_JOB_STORE: "mysql",
+      IMPORT_JOB_STORE: "mysql",
       MEMORY_STORE: "mysql",
       DATABASE_URL: url.toString(),
       LIVEDOC_RUN_MIGRATIONS: "true",

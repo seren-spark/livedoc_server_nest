@@ -79,15 +79,20 @@ export class DocumentMemoryJobsService {
   }
 
   async succeed(job: DocumentMemoryJobRecord): Promise<void> {
-    await this.store.finish(job.job_id, 'succeeded');
+    await this.store.finish(job.job_id, 'succeeded', { workerId: job.worker_id, generation: job.generation });
+  }
+
+  async heartbeat(job: DocumentMemoryJobRecord) {
+    return this.store.heartbeat(job.job_id, job.worker_id ?? '', job.generation);
   }
 
   async isActive(job: DocumentMemoryJobRecord): Promise<boolean> {
-    return this.store.isRunning(job.job_id, job.generation);
+    return this.store.ownsLease(job.job_id, job.worker_id, job.generation);
   }
 
   async supersede(job: DocumentMemoryJobRecord): Promise<void> {
     await this.store.finish(job.job_id, 'superseded', {
+      workerId: job.worker_id, generation: job.generation,
       error: 'A newer document version exists',
     });
   }
@@ -96,11 +101,12 @@ export class DocumentMemoryJobsService {
     const terminal = job.attempts >= job.max_attempts;
     const delays = [30, 120, 600];
     const delay = delays[Math.min(Math.max(job.attempts - 1, 0), delays.length - 1)]!;
-    await this.store.finish(job.job_id, terminal ? 'failed' : 'retry_wait', {
+    const result = await this.store.finish(job.job_id, terminal ? 'failed' : 'retry_wait', {
+      workerId: job.worker_id, generation: job.generation,
       error,
       nextRunAt: terminal ? null : new Date(Date.now() + delay * 1000),
     });
-    return terminal;
+    return terminal && result?.generation === job.generation && result.status === 'failed';
   }
 
   async cancelDocument(docId: string): Promise<void> {

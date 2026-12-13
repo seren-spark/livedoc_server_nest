@@ -98,6 +98,8 @@ describe("agent request budgets and failure policy", () => {
 test("a new audit service restores the completed candidate from stored JSON and preserves owner isolation", async () => {
   const rows = new Map<string, any>();
   const db = { metadataEnabled: true, query: jest.fn<any>().mockImplementation(async (sql: string, values: any[]) => {
+    if (sql.includes('FROM agent_admission_lock')) return [{id:1}];
+    if (sql.includes('COUNT(*) AS total')) return [{total:0,owned:0}];
     if (sql.startsWith("INSERT INTO agent_runs")) {
       const [run_id, request_id, user_id, space_id, conversation_id, mode, status, payload] = values;
       rows.set(run_id, { run_id, request_id, user_id, space_id, conversation_id, mode, status, payload });
@@ -109,7 +111,7 @@ test("a new audit service restores the completed candidate from stored JSON and 
     }
     return [];
   }) };
-  const audit = new AgentAuditService(db as any);
+  const audit = new AgentAuditService({ ...db, transaction: (work: (manager: typeof db) => unknown) => work(db) } as any);
   const run: AgentRunRecord = { run_id: "durable", request_id: "request", user_id: "alice", space_id: "space",
     conversation_id: "conversation", mode: "ask", status: "executing", payload: {} };
   await audit.begin(run);

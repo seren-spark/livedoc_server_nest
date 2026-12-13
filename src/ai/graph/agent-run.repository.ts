@@ -1,9 +1,9 @@
+import { activeLease, checkRequestRate, lockAdmission } from '../agent-admission.js';
 import {
   Injectable,
   ConflictException,
   NotFoundException,
   ServiceUnavailableException,
-  HttpException,
 } from "@nestjs/common";
 import { randomUUID, createHash } from "node:crypto";
 import type { EntityManager } from "typeorm";
@@ -137,6 +137,7 @@ export class AgentRunRepository {
   async create(request: DocumentAgentDto, context: AccessContext, skill?: WritingSkillSnapshot) {
     this.assertEnabled();
     return this.db.transaction(async (manager) => {
+      await lockAdmission(manager);
       const [existing] = await manager.query(
         "SELECT * FROM agent_runs WHERE request_id=? AND user_id=? AND space_id=?",
         [request.request_id, context.user_id, context.space_id],
@@ -146,12 +147,7 @@ export class AgentRunRepository {
           throw new ConflictException("该请求属于旧版任务");
         return row(existing);
       }
-      const [count] = await manager.query(
-        "SELECT COUNT(*) AS total FROM agent_runs WHERE user_id=? AND space_id=? AND created_at>DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 MINUTE)",
-        [context.user_id, context.space_id],
-      );
-      if (Number(count.total) >= 10)
-        throw new HttpException("达到每分钟任务限额", 429);
+      await checkRequestRate(manager, context.user_id, context.space_id);
       const id = randomUUID(),
         identity = request.editor_snapshot.identity;
       const documentKey =
@@ -193,8 +189,8 @@ export class AgentRunRepository {
         Date.now() + this.config.agentGraphRetentionDays * 86400000,
       );
       await manager.query(
-        `INSERT INTO agent_runs(run_id,request_id,user_id,space_id,conversation_id,mode,status,payload,graph_version,budget,control,resumable_until)
-        VALUES(?,?,?,?,?,?,'queued',?,?,?,'{}',?) ON DUPLICATE KEY UPDATE run_id=run_id`,
+        `INSERT INTO agent_runs(run_id,request_id,user_id,space_id,conversation_id,mode,status,payload,graph_version,budget,control,resumable_until,created_at)
+        VALUES(?,?,?,?,?,?,'queued',?,?,?,'{}',?,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE run_id=run_id`,
         [
           id,
           request.request_id,
@@ -251,17 +247,18 @@ export class AgentRunRepository {
 
   async claim(): Promise<GraphRun | null> {
     return this.db.transaction(async (manager) => {
+      await lockAdmission(manager);
       await manager.query(
         "UPDATE agent_runs SET status='interrupted',revision=revision+1,lease_expires_at=NULL WHERE graph_version IS NOT NULL AND status='running' AND lease_expires_at<=UTC_TIMESTAMP(6)",
       );
       const [count] = await manager.query(
-        "SELECT COUNT(*) AS total FROM agent_runs WHERE graph_version IS NOT NULL AND status='running'",
+        `SELECT COUNT(*) AS total FROM agent_runs WHERE ${activeLease}`,
       );
       if (Number(count.total) >= this.config.agentMaxConcurrentRuns)
         return null;
       const [next] =
         await manager.query(`SELECT r.* FROM agent_runs r WHERE r.graph_version IN ('v1','v2') AND r.status='queued'
-        AND NOT EXISTS(SELECT 1 FROM agent_runs a WHERE a.user_id=r.user_id AND a.space_id=r.space_id AND a.status='running')
+        AND NOT EXISTS(SELECT 1 FROM agent_runs a WHERE a.user_id=r.user_id AND a.space_id=r.space_id AND a.lease_expires_at>UTC_TIMESTAMP(6) AND a.completed_at IS NULL)
         ORDER BY r.created_at LIMIT 1 FOR UPDATE SKIP LOCKED`);
       if (!next) return null;
       await manager.query(

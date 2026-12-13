@@ -70,6 +70,8 @@ export class PersistentJobStore<TJob extends PersistentJobRecord> {
       const claimed = {
         ...candidate,
         status: 'running',
+        // A reclaimed job must fence the previous holder, even with a reused worker ID.
+        generation: candidate.generation + (candidate.attempts > 0 ? 1 : 0),
         attempts: candidate.attempts + 1,
         worker_id: workerId,
         lease_expires_at: new Date(now.getTime() + this.options.leaseSeconds() * 1000),
@@ -80,27 +82,30 @@ export class PersistentJobStore<TJob extends PersistentJobRecord> {
       return claimed;
     }
 
-    const jobId = await this.options.database.transaction(async (manager) => {
+    return this.options.database.transaction(async (manager) => {
       const rows = (await manager.query(
         `SELECT * FROM ${this.options.tableName}
          WHERE
-           ((status IN ('queued','retry_wait') AND (next_run_at IS NULL OR next_run_at <= ?))
-           OR (status='running' AND lease_expires_at <= ?))${targetJobId ? ' AND job_id=?' : ''}
+           ((status IN ('queued','retry_wait') AND (next_run_at IS NULL OR next_run_at <= UTC_TIMESTAMP(6)))
+           OR (status='running' AND lease_expires_at <= UTC_TIMESTAMP(6)))${targetJobId ? ' AND job_id=?' : ''}
          ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED`,
-        [now, now, ...(targetJobId ? [targetJobId] : [])],
+        targetJobId ? [targetJobId] : [],
       )) as Record<string, unknown>[];
       const row = rows[0];
       if (!row) return null;
-      const lease = new Date(now.getTime() + this.options.leaseSeconds() * 1000);
       await manager.query(
-        `UPDATE ${this.options.tableName} SET status='running', attempts=attempts+1,
-         worker_id=?, started_at=COALESCE(started_at, ?), lease_expires_at=?,
-         updated_at=? WHERE job_id=?`,
-        [workerId, now, lease, now, row.job_id],
+        `UPDATE ${this.options.tableName} SET status='running',
+         generation=generation+IF(attempts>0,1,0), attempts=attempts+1,
+         worker_id=?, started_at=COALESCE(started_at, UTC_TIMESTAMP(6)),
+         lease_expires_at=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL ? SECOND),
+         updated_at=UTC_TIMESTAMP(6) WHERE job_id=?`,
+        [workerId, this.options.leaseSeconds(), row.job_id],
       );
-      return String(row.job_id);
+      const [claimed] = await manager.query(
+        `SELECT * FROM ${this.options.tableName} WHERE job_id=?`, [row.job_id],
+      );
+      return this.options.mapRow(claimed);
     });
-    return jobId ? this.get(jobId) : null;
   }
 
   async heartbeat(
@@ -111,9 +116,9 @@ export class PersistentJobStore<TJob extends PersistentJobRecord> {
     const lease = new Date(Date.now() + this.options.leaseSeconds() * 1000);
     if (this.options.enabled()) {
       const result = await this.options.database.source.query(
-        `UPDATE ${this.options.tableName} SET lease_expires_at=?, updated_at=UTC_TIMESTAMP(6)
-         WHERE job_id=? AND worker_id=? AND generation=? AND status='running'`,
-        [lease, jobId, workerId, generation],
+        `UPDATE ${this.options.tableName} SET lease_expires_at=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL ? SECOND), updated_at=UTC_TIMESTAMP(6)
+         WHERE job_id=? AND worker_id=? AND generation=? AND status='running' AND lease_expires_at>UTC_TIMESTAMP(6)`,
+        [this.options.leaseSeconds(), jobId, workerId, generation],
       );
       return Number(result?.affectedRows ?? 0) === 1;
     }
@@ -122,6 +127,7 @@ export class PersistentJobStore<TJob extends PersistentJobRecord> {
       !job ||
       job.worker_id !== workerId ||
       job.generation !== generation ||
+      !job.lease_expires_at || job.lease_expires_at.getTime() <= Date.now() ||
       job.status !== 'running'
     ) {
       return false;
@@ -140,6 +146,12 @@ export class PersistentJobStore<TJob extends PersistentJobRecord> {
     generation: number,
   ): Promise<boolean> {
     if (!workerId) return false;
+    if (this.options.enabled()) {
+      const rows = await this.options.database.query(
+        `SELECT 1 FROM ${this.options.tableName} WHERE job_id=? AND worker_id=? AND generation=?
+           AND status='running' AND lease_expires_at>UTC_TIMESTAMP(6)`, [jobId, workerId, generation]);
+      return rows.length === 1;
+    }
     const job = await this.get(jobId);
     return Boolean(
       job &&
@@ -161,11 +173,12 @@ export class PersistentJobStore<TJob extends PersistentJobRecord> {
     status: TJob['status'],
     options: FinishOptions<TJob> = {},
   ): Promise<TJob | null> {
-    const current = await this.get(jobId);
+    const current = this.options.enabled() ? await this.get(jobId) : this.options.jobs.get(jobId);
     if (!current) return null;
     if (
       options.workerId &&
-      (current.worker_id !== options.workerId ||
+      (current.status !== 'running' || !current.lease_expires_at || (!this.options.enabled() && current.lease_expires_at.getTime() <= Date.now()) ||
+        current.worker_id !== options.workerId ||
         current.generation !== options.generation)
     ) {
       return current;
@@ -221,7 +234,7 @@ export class PersistentJobStore<TJob extends PersistentJobRecord> {
 
     const guarded = Boolean(options.workerId);
     const where = guarded
-      ? "job_id=? AND worker_id=? AND generation=? AND status='running'"
+      ? "job_id=? AND worker_id=? AND generation=? AND status='running' AND lease_expires_at>UTC_TIMESTAMP(6)"
       : 'job_id=?';
     params.push(jobId);
     if (guarded) params.push(options.workerId, options.generation);

@@ -128,8 +128,8 @@ describe('Python 34-test parity - unit and structural checks', () => {
   });
 
   test('fixed corpus and case counts remain 18 and 60', () => {
-    const corpus = readJsonLines(resolve('../livedoc_server/evals/rag_corpus.jsonl'));
-    const cases = readJsonLines(resolve('../livedoc_server/evals/rag_cases.jsonl'));
+    const corpus = readJsonLines(resolve('evals/rag_corpus.jsonl'));
+    const cases = readJsonLines(resolve('evals/rag_cases.jsonl'));
     expect([corpus.length, cases.length]).toEqual([18, 60]);
   });
 

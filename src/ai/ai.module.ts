@@ -1,3 +1,4 @@
+import { LangSmithService } from './langsmith.service.js';
 import { AgentRuntimeService } from './agent-runtime.service.js';
 import { AgentSupervisorService } from './agent-supervisor.service.js';
 import { WikiModule } from '../wiki/wiki.module.js';
@@ -35,7 +36,7 @@ import { ResearchReportRevisionService } from './research-report-revision.servic
   imports: [AuthModule,WikiModule,LlmModule, RetrievalModule, ObservabilityModule, DocumentsModule, MemoryModule,DocumentImportsModule,WorkspaceModule],
   controllers: [WritingPreferencesController,WritingSkillsController,AgentGraphController,WikiController,AiController,DocumentAgentController,ResearchReportRevisionController],
   providers: [
-    AgentRunRepository, AgentGraphWorkflow, AgentGraphService,
+    AgentRunRepository, AgentGraphWorkflow, AgentGraphService, LangSmithService,
     ResearchReportRevisionService,
     WritingSkillsService,
     AgentSupervisorService,AgentRuntimeService,DocumentAgentToolsService,DocumentAgentService,AgentAuditService,AgentMcpService,AgentSettingsService,

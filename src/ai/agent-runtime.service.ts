@@ -5,6 +5,7 @@ import {
   AgentExecutionError,
   agentFailure,
   reserveWorkerModelBudget,
+  recordModelUsage,
   startAgentSpan,
 } from "./agent-execution.js";
 import {
@@ -270,10 +271,7 @@ export class AgentRuntimeService {
             response.usage.completion_tokens ?? 0,
           );
         }
-        Object.assign(trace.span.attributes, {
-          prompt_tokens: Number(response.usage.prompt_tokens ?? 0),
-          completion_tokens: Number(response.usage.completion_tokens ?? 0),
-        });
+        recordModelUsage(trace.span, response.usage);
         trace.finish();
         publishModelProgress('done');
         return response.message;

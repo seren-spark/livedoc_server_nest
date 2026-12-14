@@ -120,6 +120,8 @@ Graph v2 支持写作 Skill、个人偏好和会话约束。选择「研究型�
 
 ### 结果恢复与调用追踪
 
+[LangSmith 接入与验收记录](docs/agent-langsmith.md) 介绍普通对话、Graph 暂停恢复和模型用量追踪。外部上报默认关闭。后端使用 `LIVEDOC_LANGSMITH_ENABLED` 控制脱敏上报，请保持全局自动追踪关闭。可运行 `npm run verify:langsmith`，使用本地接收端和受控模型检查实际请求，无需云端密钥。
+
 默认路径保存已校验候选与引用；浏览器会话记录最近运行 ID。恢复时重查权限、版本和 Wiki 证明，待采纳修改还要求正文快照一致。
 
 | 接口                             | 用途                                  |

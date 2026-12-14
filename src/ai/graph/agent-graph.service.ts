@@ -1,3 +1,4 @@
+import { LangSmithService } from '../langsmith.service.js';
 import {
   Injectable,
   OnModuleDestroy,
@@ -56,6 +57,7 @@ export class AgentGraphService implements OnModuleDestroy {
     private readonly llm: LlmService,
     private readonly wiki: WikiService,
     private readonly audit: AgentAuditService,
+    private readonly langSmith?: LangSmithService,
   ) {}
 
   start() {
@@ -273,6 +275,10 @@ export class AgentGraphService implements OnModuleDestroy {
       id = run.run_id,
       generation = run.execution_generation,
       started = Date.now();
+    // A resumed run already contains spans from earlier execution generations.
+    let offset = run.payload.traces?.length ?? 0;
+    let outcome = 'failed';
+    let errorCode: string | undefined;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let beating = false;
     try {
@@ -293,6 +299,7 @@ export class AgentGraphService implements OnModuleDestroy {
         );
       await repo.settleAbandoned(id, generation);
       run = await repo.internal(id);
+      offset = run.payload.traces?.length ?? 0;
       heartbeat = setInterval(() => {
         if (beating) return;
         beating = true;
@@ -363,6 +370,7 @@ export class AgentGraphService implements OnModuleDestroy {
           waiting: null,
         });
       }
+      outcome = status;
       await repo.event(id, undefined, "done", { status });
       if (status === "completed") {
         const saved = await repo.internal(id);
@@ -383,8 +391,10 @@ export class AgentGraphService implements OnModuleDestroy {
       if (
         current.status !== "running" ||
         current.execution_generation !== generation
-      )
+      ) {
+        outcome = current.execution_generation !== generation ? 'interrupted' : current.status;
         return;
+      }
       const failure = agentFailure(error);
       const status = this.closed
         ? "interrupted"
@@ -408,11 +418,15 @@ export class AgentGraphService implements OnModuleDestroy {
               message: error instanceof Error ? error.message : "任务执行失败",
             },
       );
-      await repo.event(id, undefined, "done", {
-        status: (await repo.internal(id)).status,
-      });
+      outcome = (await repo.internal(id)).status;
+      if (!isGraphDrained(error) && ['interrupted', 'failed'].includes(outcome)) errorCode = failure.code;
+      await repo.event(id, undefined, "done", { status: outcome });
     } finally {
       if (heartbeat) clearInterval(heartbeat);
+      this.langSmith?.record({
+        runId: id, mode: run.mode, started, status: outcome, spans: run.payload.traces ?? [],
+        offset, generation, graphVersion: run.graph_version, errorCode,
+      });
     }
   }
 

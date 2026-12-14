@@ -1,3 +1,4 @@
+import { langSmithConfig } from './langsmith-config.js';
 import { Injectable } from '@nestjs/common';
 import { config as loadDotenv } from 'dotenv';
 import { existsSync } from 'node:fs';
@@ -133,6 +134,9 @@ export class AppConfig {
   readonly agentPlanModel = process.env.AGENT_PLAN_MODEL || this.llmModel;
   readonly agentCriticModel = process.env.AGENT_CRITIC_MODEL || this.llmModel;
   readonly agentTimeoutSeconds = Number(process.env.AGENT_TIMEOUT_SECONDS ?? 300);
+  get langSmith() {
+    return langSmithConfig(process.env);
+  }
   readonly agentGraphEnabled = boolEnv('AGENT_GRAPH_ENABLED', false);
   readonly agentResearchRecoveryV2 = boolEnv('AGENT_RESEARCH_RECOVERY_V2', false);
   readonly agentGraphRetentionDays = Number(process.env.AGENT_GRAPH_RETENTION_DAYS ?? 7);
@@ -273,6 +277,7 @@ export class AppConfig {
   }
 
   validateRuntime(): void {
+    langSmithConfig(process.env);
     if (!Number.isInteger(this.agentGraphRetentionDays) || this.agentGraphRetentionDays < 1)
       throw new Error('AGENT_GRAPH_RETENTION_DAYS must be a positive integer');
     if (this.agentGraphEnabled && this.metadataStore !== 'mysql')
@@ -293,6 +298,7 @@ export class AppConfig {
       runtime_mode: this.runtimeMode,
       metadata_store: this.metadataStore,
       agent_graph_enabled: this.agentGraphEnabled,
+      agent_langsmith_enabled: Boolean(this.langSmith?.sampleRate),
       agent_research_recovery_v2: this.agentResearchRecoveryV2,
       agent_graph_retention_days: this.agentGraphRetentionDays,
       vector_store: this.vectorStore,

@@ -82,6 +82,15 @@ export interface AgentSpan {
   error_code?: string;
 }
 
+/** Keep missing provider counts distinct from a measured zero in audit and external traces. */
+export function recordModelUsage(span: AgentSpan, usage?: { prompt_tokens?: number; completion_tokens?: number }) {
+  const { prompt_tokens, completion_tokens } = usage ?? {};
+  if (prompt_tokens !== undefined && completion_tokens !== undefined &&
+      Number.isFinite(prompt_tokens) && Number.isFinite(completion_tokens)) {
+    Object.assign(span.attributes, { prompt_tokens, completion_tokens });
+  }
+}
+
 export function startAgentSpan(environment: WorkerEnvironment, kind: AgentSpan["kind"], name: string,
   attributes: AgentSpan["attributes"] = {}) {
   const start = performance.now();

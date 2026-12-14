@@ -1,3 +1,4 @@
+import { LangSmithService } from './langsmith.service.js';
 import { admissionLimit } from './agent-admission.js';
 import { ConversationConstraintsService, agentMemoryDocumentId, type ConstraintTurn } from './conversation-constraints.service.js';
 import { WritingSkillsService } from './writing-skills.service.js';
@@ -146,6 +147,7 @@ export class DocumentAgentService {
     private readonly constraints?: ConversationConstraintsService,
     private readonly skills?: WritingSkillsService,
     private readonly preferences?: WritingPreferencesService,
+    private readonly langSmith?: LangSmithService,
   ) {}
 
   async capabilities(context?: AccessContext) {
@@ -696,6 +698,10 @@ export class DocumentAgentService {
         run.payload.usage = { ...usage };
         await this.audit.update(run);
       }
+      this.langSmith?.record({
+        runId: run.run_id, mode: run.mode, started: now, status: run.status,
+        spans: run.payload.traces, errorCode: run.payload.failure?.code,
+      });
     }
   }
 

@@ -30,6 +30,7 @@ import { withAbort } from "./agent-runtime.types.js";
 import {
   agentFailure,
   reserveWorkerModelBudget,
+  recordModelUsage,
   startAgentSpan,
 } from "./agent-execution.js";
 import { workerHandoffSchema } from "./agent-handoff.js";
@@ -803,10 +804,7 @@ export class DocumentAgentToolsService {
           );
           signal.throwIfAborted();
           await settle(result.usage);
-          Object.assign(trace.span.attributes, {
-            prompt_tokens: Number(result.usage?.prompt_tokens ?? 0),
-            completion_tokens: Number(result.usage?.completion_tokens ?? 0),
-          });
+          recordModelUsage(trace.span, result.usage);
           trace.finish();
         } catch (error) {
           await settle();

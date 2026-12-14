@@ -35,6 +35,8 @@ AGENT_GRAPH_RETENTION_DAYS=7
 
 ## 编排与持久化
 
+可选的 [LangSmith 调用追踪](agent-langsmith.md) 按执行代次导出新增记录，同一任务多次恢复共用一个匿名线程。
+
 前端事件处理、后端节点分工及兼容性验证见 [P1 文档助手与工作流重构](agent-architecture-refactor.md)。
 
 写作流程：prepare → make_plan → review_plan（可选 interrupt）→ decide_next → execute_step → compose → review_candidate → deliver。

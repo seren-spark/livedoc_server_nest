@@ -1,3 +1,5 @@
+import { ResearchReportWriterService } from './research-report-writer.service.js';
+import { ResearchReportWatchService } from './research-report-watch.service.js';
 import { LangSmithService } from './langsmith.service.js';
 import { AgentRuntimeService } from './agent-runtime.service.js';
 import { AgentSupervisorService } from './agent-supervisor.service.js';
@@ -37,7 +39,7 @@ import { ResearchReportRevisionService } from './research-report-revision.servic
   controllers: [WritingPreferencesController,WritingSkillsController,AgentGraphController,WikiController,AiController,DocumentAgentController,ResearchReportRevisionController],
   providers: [
     AgentRunRepository, AgentGraphWorkflow, AgentGraphService, LangSmithService,
-    ResearchReportRevisionService,
+    ResearchReportRevisionService, ResearchReportWatchService, ResearchReportWriterService,
     WritingSkillsService,
     AgentSupervisorService,AgentRuntimeService,DocumentAgentToolsService,DocumentAgentService,AgentAuditService,AgentMcpService,AgentSettingsService,
     AgentToolsService,

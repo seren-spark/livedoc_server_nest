@@ -137,6 +137,7 @@ export class AppConfig {
   get langSmith() {
     return langSmithConfig(process.env);
   }
+  readonly reportWatchSeconds = Number(process.env.RESEARCH_REPORT_WATCH_SECONDS ?? 10);
   readonly agentGraphEnabled = boolEnv('AGENT_GRAPH_ENABLED', false);
   readonly agentResearchRecoveryV2 = boolEnv('AGENT_RESEARCH_RECOVERY_V2', false);
   readonly agentGraphRetentionDays = Number(process.env.AGENT_GRAPH_RETENTION_DAYS ?? 7);
@@ -280,6 +281,8 @@ export class AppConfig {
     langSmithConfig(process.env);
     if (!Number.isInteger(this.agentGraphRetentionDays) || this.agentGraphRetentionDays < 1)
       throw new Error('AGENT_GRAPH_RETENTION_DAYS must be a positive integer');
+    if (!Number.isSafeInteger(this.reportWatchSeconds) || this.reportWatchSeconds < 0 || this.reportWatchSeconds>86400)
+      throw new Error('RESEARCH_REPORT_WATCH_SECONDS must be an integer between 0 and 86400');
     if (this.agentGraphEnabled && this.metadataStore !== 'mysql')
       throw new Error('AGENT_GRAPH_ENABLED requires METADATA_STORE=mysql');
     if (this.runtimeMode === 'test' && this.appEnv !== 'production') return;

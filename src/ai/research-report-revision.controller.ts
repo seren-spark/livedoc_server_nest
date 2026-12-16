@@ -1,5 +1,15 @@
 import { Body, Controller, Get, HttpCode, Param, Post, Put } from '@nestjs/common';
-import { ArrayMaxSize, ArrayMinSize, ArrayUnique, IsArray, IsInt, IsNotEmpty, IsString, MaxLength, Min } from 'class-validator';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
+  IsArray,
+  IsInt,
+  IsNotEmpty,
+  IsString,
+  MaxLength,
+  Min,
+} from 'class-validator';
 import { CurrentAccess } from '../auth/access-context.decorator.js';
 import type { AccessContext } from '../common/types.js';
 import { ResearchReportRevisionService } from './research-report-revision.service.js';
@@ -10,15 +20,22 @@ class RegisterResearchReportDto {
 class ProposeResearchRevisionDto {
   @IsString() @IsNotEmpty() @MaxLength(160) question_id!: string;
   @IsInt() @Min(1) expected_version!: number;
-  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(3) @ArrayUnique()
-  @IsString({ each: true }) @IsNotEmpty({ each: true }) @MaxLength(128, { each: true }) source_ids!: string[];
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(3)
+  @ArrayUnique()
+  @IsString({ each: true })
+  @IsNotEmpty({ each: true })
+  @MaxLength(128, { each: true })
+  source_ids!: string[];
 }
 
 @Controller('ai/research-reports/:id')
 export class ResearchReportRevisionController {
   constructor(private readonly service: ResearchReportRevisionService) {}
 
-  @Put() @HttpCode(204)
+  @Put()
+  @HttpCode(204)
   register(@Param('id') id: string, @Body() input: RegisterResearchReportDto, @CurrentAccess() context: AccessContext) {
     return this.service.register(id, input.run_id, context);
   }
@@ -28,12 +45,25 @@ export class ResearchReportRevisionController {
     return this.service.get(id, context);
   }
 
+  @Post('targets/:targetId/retry')
+  @HttpCode(204)
+  retry(@Param('id') id: string, @Param('targetId') targetId: string, @CurrentAccess() context: AccessContext) {
+    return this.service.retry(id, targetId, context);
+  }
+
+  @Post('revisions/:revisionId/dismiss')
+  @HttpCode(204)
+  dismiss(@Param('id') id: string, @Param('revisionId') revisionId: string, @CurrentAccess() context: AccessContext) {
+    return this.service.dismiss(id, revisionId, context);
+  }
+
   @Post('revisions')
   propose(@Param('id') id: string, @Body() input: ProposeResearchRevisionDto, @CurrentAccess() context: AccessContext) {
     return this.service.propose(id, input, context);
   }
 
-  @Post('revisions/:revisionId/adopt') @HttpCode(200)
+  @Post('revisions/:revisionId/adopt')
+  @HttpCode(200)
   adopt(@Param('id') id: string, @Param('revisionId') revisionId: string, @CurrentAccess() context: AccessContext) {
     return this.service.adopt(id, revisionId, context);
   }

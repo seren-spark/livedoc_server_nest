@@ -98,3 +98,4 @@ npm run eval:research-writing -- --research-recovery-v2 --out evals/results/rese
 | [P2 调研报告结构](research-report-structure-change.md) | 已实现并通过受控验收 |
 | [P3 实时执行进度与补查时间线](research-supplement-visibility-change.md) | 已实现并通过受控验收 |
 | [已保存研究报告的局部修订](research-report-revision-change.md) | 已实现并通过同报告受控对照 |
+| [知识变更感知与研究报告自动更新](research-source-updates.md) | 按引用检查受影响段落，核验后由用户确认采纳 |

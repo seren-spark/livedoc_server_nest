@@ -283,6 +283,17 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       INDEX ix_research_report_revisions_expiry(adopted_version, created_at),
       FOREIGN KEY (doc_id) REFERENCES research_reports(doc_id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    await this.query(`CREATE TABLE IF NOT EXISTS research_report_targets (
+      target_id VARCHAR(64) PRIMARY KEY, doc_id VARCHAR(128) NOT NULL, payload JSON NOT NULL,
+      state VARCHAR(32) NOT NULL DEFAULT 'current', revision_id VARCHAR(64) NULL,
+      report_version INT NOT NULL, lease_id VARCHAR(64) NULL, next_check DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+      INDEX ix_report_targets_check(next_check,doc_id), FOREIGN KEY(doc_id) REFERENCES research_reports(doc_id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    await this.query(`CREATE TABLE IF NOT EXISTS research_report_sources (
+      target_id VARCHAR(64) NOT NULL, source_id VARCHAR(128) NOT NULL, checked_version INT NOT NULL,
+      PRIMARY KEY(target_id,source_id), INDEX ix_report_sources_reverse(source_id,checked_version),
+      FOREIGN KEY(target_id) REFERENCES research_report_targets(target_id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
     await this.ensureColumn('knowledge_documents', 'active_index_batch',
       'ALTER TABLE knowledge_documents ADD COLUMN active_index_batch VARCHAR(96) NULL');
     await this.query('CREATE TABLE IF NOT EXISTS agent_admission_lock (id TINYINT PRIMARY KEY) ENGINE=InnoDB');

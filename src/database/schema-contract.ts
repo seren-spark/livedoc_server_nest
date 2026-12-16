@@ -1,6 +1,8 @@
 import { CURRENT_SCHEMA_VERSION } from './migration-version.js';
 
 export const REQUIRED_SCHEMA_COLUMNS = {
+  research_report_targets: ['target_id','doc_id','payload','state','revision_id','report_version','lease_id','next_check'],
+  research_report_sources: ['target_id','source_id','checked_version'],
   research_reports: ['doc_id','origin_run_id','payload'],
   research_report_revisions: ['revision_id','doc_id','question_id','base_version','adopted_version','payload','created_at'],
   writing_skills: ['skill_id','owner_id','space_id','revision','definition','updated_at'],
@@ -92,6 +94,8 @@ export const REQUIRED_SCHEMA_COLUMNS = {
 } as const;
 
 export const REQUIRED_SCHEMA_INDEXES = {
+  research_report_targets: ['ix_report_targets_check'],
+  research_report_sources: ['ix_report_sources_reverse'],
   conversation_constraint_states: ['PRIMARY','ix_constraint_document','ix_constraint_expiry'],
   conversation_constraint_inputs: ['PRIMARY','ix_constraint_input_expiry'],
   wiki_pages: ['PRIMARY','ux_wiki_origin','ix_wiki_owner'],

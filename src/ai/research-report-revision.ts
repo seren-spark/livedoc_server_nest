@@ -28,7 +28,7 @@ function normalized(text: string): string {
   return text.replace(/\s+/gu, ' ').trim();
 }
 
-function textBlocks(markdown: string) {
+export function textBlocks(markdown: string) {
   const blocks: { start: number; end: number; text: string; heading: string }[] = [];
   let heading = '';
   function visit(node: MarkdownNode, nested: boolean) {

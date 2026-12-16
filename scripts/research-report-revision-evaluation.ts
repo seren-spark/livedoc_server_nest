@@ -108,11 +108,68 @@ export async function compareSavedReportRevision(input: DocumentAgentDto, initia
     (newEditor.json.content as unknown[]).filter((_, index) => index !== 6), 'An unrelated rich text node changed');
   assert.deepEqual((await accept(preview.data.revision_id)).data, adopted.data, 'Repeating adoption was not idempotent');
   assert.equal((await http('GET', url, token)).data.gaps[0].resolved, true);
+  const waitForCheck=async()=>{
+    let report;
+    for(let attempt=0;attempt<60;attempt++){
+      const response=await http('GET',url,token);
+      assert.equal(response.status,200,JSON.stringify(response.data));
+      report=response.data;
+      assert.equal(report.tracked,3,JSON.stringify(report));
+      if(!report.updates.some((entry:any)=>entry.state==='checking')) return report.updates as any[];
+      await new Promise(resolve=>setTimeout(resolve,250));
+    }
+    throw new Error('Timed out checking sources '+JSON.stringify(report));
+  };
+  const change=async (id:string,version:number,content:string)=>{
+    const response=await http('PATCH','/documents/'+id,token,{content,expected_version:version});
+    assert.equal(response.status,200,JSON.stringify(response.data));
+  };
+  await change(source.doc_id,2,reportRevisionFact+' 案例来自复盘，备注已整理。');
+  assert.deepEqual(await waitForCheck(),[], 'Unrelated changes produced a proposal');
+  const primary=input.references[0]!.doc_id!;
+  await change(primary,1,'Orion 项目的负责人为陈青，回滚窗口改为24小时。');
+  const updates=await waitForCheck();
+  assert.equal(updates.length,2,JSON.stringify(updates));
+  assert.equal(updates.find(row=>row.section==='负责人')?.state,'review');
+  const windowUpdate=updates.find(row=>row.section==='回滚规则')?.candidate;
+  assert.equal(windowUpdate?.answer,'回滚窗口为24小时。',JSON.stringify(updates));
+  assert.equal(windowUpdate.citations[0].version,2);
+  assert.equal(windowUpdate.changes[0].from,1);
+  assert.equal((await http('GET','/documents/'+docId,token)).data.content,expected);
+  assert.equal((await waitForCheck()).find(row=>row.candidate)?.candidate.revision_id,windowUpdate.revision_id);
+  await change(primary,2,'Orion 项目的负责人为陈青，回滚窗口改为24小时。更新备注。');
+  assert.equal((await accept(windowUpdate.revision_id)).status,409);
+  const current=(await waitForCheck()).find(row=>row.candidate)?.candidate;
+  assert.equal(current.citations[0].version,3);
+  assert.equal((await http('POST',url+'/revisions/'+current.revision_id+'/dismiss',token,{})).status,204);
+  assert.equal((await accept(current.revision_id)).status,409);
+  await change(primary,3,'Orion 项目的负责人为陈青，回滚窗口为24小时。');
+  const valid=(await waitForCheck()).find(row=>row.candidate)?.candidate;
+  assert.equal(valid.usage.model_requests,4);
+  const updated=await accept(valid.revision_id);
+  assert.equal(updated.status,200,JSON.stringify(updated.data));
+  const after=expected.replace('回滚窗口为48小时。 [1]', '回滚窗口为24小时。 [来源 1](/editor/draft?mode=knowledge&docId='+primary+')');
+  assert.equal(updated.data.content,after);
+  assert.deepEqual(updated.data.editor_content.content.filter((_:any,i:number)=>i!==4),changedNodes.filter((_,i)=>i!==4));
+  assert.deepEqual((await accept(valid.revision_id)).data,updated.data);
+  await change(source.doc_id,3,'Orion 在生产演练中完成服务回滚。');
+  const follow=(await waitForCheck()).find(row=>row.candidate)?.candidate;
+  assert.equal(follow.before,reportRevisionFact+' 来源 1');
+  assert.equal((await accept(follow.revision_id)).data.content,after.replace(reportRevisionFact,follow.answer));
+  assert.equal((await http('GET',url,token)).data.gaps[0].resolved,true);
+  await change(primary,4,'测试错误数字');
+  assert.equal((await waitForCheck()).find(row=>row.section==='回滚规则')?.state,'review');
+  const trashed=await http('DELETE','/documents/'+source.doc_id,token,{});
+  assert.equal(trashed.status,200,JSON.stringify(trashed.data));
+  const deleted=(await waitForCheck()).find(row=>row.section==='实际案例');
+  assert.equal(deleted.state,'unavailable');
+  assert(!deleted.candidate);
   const countSections = (markdown: string) => (parseMarkdown(markdown).children ?? [])
     .filter(node => node.type === 'heading' && node.depth === 2).length;
-  return { local_revision: metric(preview.data.usage, 1, previewMs), adoption_elapsed_ms: adoptMs,
+  return { automatic_revision: metric(valid.usage,1,valid.elapsed_ms), local_revision: metric(preview.data.usage, 1, previewMs), adoption_elapsed_ms: adoptMs,
     full_rerun: metric(full.usage, countSections(full.delivery.result.markdown), fullMs), full_run_id: full.runId,
     checks: ['same_report_and_new_source', 'unsupported_reference_blocked', 'covered_question_blocked',
       'changed_source_blocked', 'changed_report_blocked', 'preview_read_only', 'only_target_paragraph_changed',
-      'original_citations_and_manual_edits_preserved', 'idempotent_explicit_adoption'] };
+      'original_citations_and_manual_edits_preserved', 'idempotent_explicit_adoption','automatic_change_detection','unrelated_change_ignored','manual_edit_protected',
+      'verified_paragraph_only','stale_and_dismissed_blocked','adopted_gap_retracked','bad_citation_blocked','deleted_source_hidden'] };
 }

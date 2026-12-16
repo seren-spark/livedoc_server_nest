@@ -15,7 +15,16 @@ export function researchBusinessModel(payload: any, messages: AgentMessage[], to
   const recoveryCase = /research-recovery-(two|stalled|budget)/u.exec(query)?.[1];
   const formatCase = /research-format-(comparison|overview|checklist)/u.exec(query)?.[1];
   const revisionCase = query.includes('research-report-revision');
+  if(payload.purpose==='research_report_impact'){
+    const source=payload.evidence[0];
+    const quote=source.text.includes('24小时')?'24小时':source.text.includes('完成服务回滚')?'完成服务回滚':source.text.includes('测试错误数字')?'测试错误数字':'';
+    return plain({status:quote?'changed':'unchanged',evidence_id:source.id,quote});
+  }
   if (payload.purpose === 'research_report_revision') {
+    if(payload.required_evidence_id){
+      const text=payload.evidence[0].text;
+      return plain({answer:text.includes('24小时')?'回滚窗口为24小时。':text.includes('完成服务回滚')?'Orion 在生产演练中完成服务回滚。':'回滚窗口为72小时。',citation_ids:[payload.required_evidence_id]});
+    }
     const source = payload.evidence.find((entry: { text: string }) => entry.text.includes(reportRevisionFact));
     return plain(source ? { answer: reportRevisionFact, citation_ids: [source.id] }
       : { answer: '实际案例使用72小时回滚。', citation_ids: [payload.evidence[0].id] });
@@ -40,7 +49,7 @@ export function researchBusinessModel(payload: any, messages: AgentMessage[], to
     const text = candidate.markdown ?? candidate.answer ?? '';
     if (revisionCase) return plain({ candidate_version: payload.candidate_version,
       items: payload.brief.questions.map(({ id }: { id: string }) => {
-        const phrase = id === 'q1' ? '陈青' : id === 'q2' ? '48小时' : text.includes(reportRevisionFact) ? reportRevisionFact : '资料未记录实际案例。';
+        const phrase = id === 'q1' ? '陈青' : id === 'q2' ? (text.includes('24小时')?'24小时':'48小时') : text.includes('完成服务回滚')?'完成服务回滚':text.includes(reportRevisionFact) ? reportRevisionFact : '资料未记录实际案例。';
         const start = text.indexOf(phrase);
         const missing = phrase === '资料未记录实际案例。';
         return { question_id: id, status: missing ? 'missing' : 'covered',

@@ -84,6 +84,8 @@ Graph v2 支持写作 Skill、个人偏好和会话约束。选择「研究型�
 
 局部修订需要 Graph v2 和 MySQL。升级时运行 `npm run db:migrate`，创建 `research_reports` 和 `research_report_revisions`。在同一篇报告的受控对照中，局部修订修改 1 章、调用模型 3 次，整篇重跑生成 3 章、调用模型 14 次。 [改造与验收记录](docs/research-report-revision-change.md)
 
+已保存报告中的知识库引用还可以跟踪资料变化。升级迁移会创建 `research_report_targets` 和 `research_report_sources`。后台会检查相关段落，只有原文明确支持新结论时才生成修订并核验。打开文档助手的「资料变更」查看前后差异与新版原文，点击「采纳并保存」才会写入。详见[知识变更感知与研究报告自动更新](docs/research-source-updates.md)。
+
 ### 事件与运行预算
 
 | 路径       | 接口与运行方式                                                                                                 |
@@ -112,6 +114,7 @@ Graph v2 支持写作 Skill、个人偏好和会话约束。选择「研究型�
 | `AGENT_FINALIZATION_TOKENS`  | 8192   | 最终交付预留，另预留两次请求                                             |
 | `AGENT_MAX_CONCURRENT_RUNS`  | 6      | 执行任务并发上限                                                         |
 | `AGENT_GRAPH_ENABLED`        | false  | 启用 MySQL 可恢复任务                                                    |
+| `RESEARCH_REPORT_WATCH_SECONDS` | 10 | Graph 报告后台检查间隔，单位为秒。可能产生模型费用，设为 0 关闭 |
 | `AGENT_GRAPH_VERSION`        | v2     | 新任务工作流版本，可设为 v1                                              |
 | `AGENT_RESEARCH_RECOVERY_V2` | false  | 为新建 Graph v2 研究写作任务试用新版补查与修订闭环                       |
 | `AGENT_GRAPH_RETENTION_DAYS` | 7      | 可恢复任务保留窗口（天）                                                 |

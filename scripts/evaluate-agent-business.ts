@@ -348,6 +348,7 @@ async function evaluate() {
         AGENT_MAX_OUTPUT_TOKENS: contextLimits ? String(contextLimits.max_output_tokens) : inherited.AGENT_MAX_OUTPUT_TOKENS ?? process.env.AGENT_MAX_OUTPUT_TOKENS,
         METADATA_STORE: 'mysql', MEMORY_STORE: 'mysql', INDEX_JOB_STORE: 'mysql',
         DATABASE_URL: url.toString(), LIVEDOC_RUN_MIGRATIONS: 'true', AGENT_GRAPH_ENABLED: 'true',
+        RESEARCH_REPORT_WATCH_SECONDS: '1',
         AGENT_GRAPH_VERSION: enhancements ? 'v2' : 'v1',
         AGENT_RESEARCH_RECOVERY_V2: String(recoveryV2),
         ...(controlledRecoveryBudget ? { AGENT_MAX_TOTAL_TOKENS: '26000' } : {}),
@@ -600,6 +601,11 @@ async function evaluate() {
             ] : []),
           ] : [{ id: 'research-source', kind: 'text', title: 'Orion 原始资料',
             content: 'Orion 项目的负责人为陈青，回滚窗口为上线后的48小时。资料未记录实际案例和预算。' }];
+          if(item.scenario==='report_revision'){
+            const source=await http('POST','/documents',token,{title:'Orion 原始资料',content:input.references[0]!.content,visibility:'private',index_now:false});
+            assert.equal(source.status,201);
+            input.references=[{id:'research-source',kind:'document',title:source.data.title,doc_id:source.data.doc_id}];
+          }
           const skillId = researchBaseline ? 'builtin-technical-article' : 'builtin-research-writing';
           const selected = await http('GET', `/ai/skills/${skillId}`, token);
           assert.equal(selected.status, 200, JSON.stringify(selected.data));

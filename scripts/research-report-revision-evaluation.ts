@@ -131,6 +131,7 @@ export async function compareSavedReportRevision(input: DocumentAgentDto, initia
   const updates=await waitForCheck();
   assert.equal(updates.length,2,JSON.stringify(updates));
   assert.equal(updates.find(row=>row.section==='负责人')?.state,'review');
+  assert.equal(updates.find(row=>row.section==='回滚规则')?.affected_count, 1, JSON.stringify(updates));
   const windowUpdate=updates.find(row=>row.section==='回滚规则')?.candidate;
   assert.equal(windowUpdate?.answer,'回滚窗口为24小时。',JSON.stringify(updates));
   assert.equal(windowUpdate.citations[0].version,2);
@@ -153,7 +154,9 @@ export async function compareSavedReportRevision(input: DocumentAgentDto, initia
   assert.deepEqual(updated.data.editor_content.content.filter((_:any,i:number)=>i!==4),changedNodes.filter((_,i)=>i!==4));
   assert.deepEqual((await accept(valid.revision_id)).data,updated.data);
   await change(source.doc_id,3,'Orion 在生产演练中完成服务回滚。');
-  const follow=(await waitForCheck()).find(row=>row.candidate)?.candidate;
+  const retracked=(await waitForCheck()).find(row=>row.candidate);
+  assert.equal(retracked?.affected_count, 1);
+  const follow=retracked?.candidate;
   assert.equal(follow.before,reportRevisionFact+' 来源 1');
   assert.equal((await accept(follow.revision_id)).data.content,after.replace(reportRevisionFact,follow.answer));
   assert.equal((await http('GET',url,token)).data.gaps[0].resolved,true);
@@ -164,6 +167,7 @@ export async function compareSavedReportRevision(input: DocumentAgentDto, initia
   const deleted=(await waitForCheck()).find(row=>row.section==='实际案例');
   assert.equal(deleted.state,'unavailable');
   assert(!deleted.candidate);
+  assert(!('affected_count' in deleted));
   const countSections = (markdown: string) => (parseMarkdown(markdown).children ?? [])
     .filter(node => node.type === 'heading' && node.depth === 2).length;
   return { automatic_revision: metric(valid.usage,1,valid.elapsed_ms), local_revision: metric(preview.data.usage, 1, previewMs), adoption_elapsed_ms: adoptMs,

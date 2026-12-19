@@ -35,6 +35,7 @@ export class GraphControlDto {
   @IsIn(["continue", "approve_plan", "revise_plan", "answer"])
   action?: "continue" | "approve_plan" | "revise_plan" | "answer";
   @IsOptional() @IsString() @MaxLength(256) interrupt_id?: string;
+  @IsOptional() @IsIn(['stop_search', 'allow_search']) research_mode?: 'stop_search' | 'allow_search';
   @IsOptional() @Allow() plan?: unknown;
   @IsOptional() @IsString() @MaxLength(4000) text?: string;
 }

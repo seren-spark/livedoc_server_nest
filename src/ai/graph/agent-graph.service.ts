@@ -1,3 +1,4 @@
+import { recoveryPolicy, researchCosts } from '../research-policy.js';
 import { LangSmithService } from '../langsmith.service.js';
 import {
   Injectable,
@@ -135,9 +136,11 @@ export class AgentGraphService implements OnModuleDestroy {
         query: run.payload.query,
         output_target: run.payload.output_target,
         error: run.payload.error,
+        failure: run.payload.failure,
         feedback: run.payload.feedback,
         verification: run.payload.verification,
         research_workflow: run.payload.research_workflow,
+        research_mode: run.control?.research_mode,
         research_completeness: run.payload.research_completeness,
         replanning: run.payload.replanning,
       },
@@ -192,7 +195,7 @@ export class AgentGraphService implements OnModuleDestroy {
     const { source_keys: _sources, ...coverageReport } = coverageArtifact ?? {};
     const coverage = coverageArtifact ? coverageReport : null;
     const notes = (noteArtifact?.notes ?? []).filter((note: any) => !question || note.question_id === question);
-    return { brief, coverage, notes: notes.slice(offset, offset + limit), total: notes.length,
+    return { brief, coverage, node_costs: researchCosts(run.payload.traces), notes: notes.slice(offset, offset + limit), total: notes.length,
       next_offset: offset + limit < notes.length ? offset + limit : null };
   }
   async authorizeProgress(id: string, context: AccessContext) {
@@ -396,13 +399,14 @@ export class AgentGraphService implements OnModuleDestroy {
         return;
       }
       const failure = agentFailure(error);
+      const recovery = recoveryPolicy(failure.code, failure.retryable);
       const status = this.closed
         ? "interrupted"
         : isGraphDrained(error)
           ? control.drainReason === "user-pause"
             ? "paused"
             : "interrupted"
-          : failure.retryable
+          : recovery.retryable
             ? "interrupted"
             : "failed";
       await repo.finish(
@@ -415,12 +419,13 @@ export class AgentGraphService implements OnModuleDestroy {
           ? undefined
           : {
               code: failure.code,
+              recovery,
               message: error instanceof Error ? error.message : "任务执行失败",
             },
       );
       outcome = (await repo.internal(id)).status;
       if (!isGraphDrained(error) && ['interrupted', 'failed'].includes(outcome)) errorCode = failure.code;
-      await repo.event(id, undefined, "done", { status: outcome });
+      await repo.event(id, undefined, "done", { status: outcome, ...(!isGraphDrained(error) ? { recovery } : {}) });
     } finally {
       if (heartbeat) clearInterval(heartbeat);
       this.langSmith?.record({

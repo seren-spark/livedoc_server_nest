@@ -34,6 +34,7 @@ export interface GraphRun extends AgentRunRecord {
   budget: AgentUsage;
   control: {
     requests?: Record<string, unknown>;
+    research_mode?: 'stop_search' | 'allow_search';
     resume?: unknown;
     waiting?: any;
   };
@@ -44,6 +45,7 @@ export interface RunCommand {
   request_id: string;
   expected_revision: number;
   action?: "continue" | "approve_plan" | "revise_plan" | "answer";
+  research_mode?: 'stop_search' | 'allow_search';
   interrupt_id?: string;
   plan?: unknown;
   text?: string;
@@ -409,7 +411,7 @@ export class AgentRunRepository {
     status: string,
     elapsed: number,
     control: GraphRun["control"],
-    error?: { code: string; message: string },
+    error?: { code: string; message: string; recovery?: { category: string; strategy: string; retryable: boolean } },
   ) {
     await this.db.transaction(async (manager) => {
       const run = await this.fence(manager, id, generation);
@@ -447,7 +449,7 @@ export class AgentRunRepository {
           JSON.stringify(nextControl),
           JSON.stringify(
             error
-              ? { error: error.message, failure: { code: error.code } }
+              ? { error: error.message, failure: { code: error.code, ...error.recovery } }
               : { error: null, failure: null },
           ),
           GRAPH_TERMINAL.includes(status) ? new Date() : null,
@@ -479,6 +481,12 @@ export class AgentRunRepository {
       }
       if (run.revision !== command.expected_revision)
         throw new ConflictException("任务已更新，请刷新后操作");
+      if (command.research_mode) {
+        if (kind !== 'resume' || command.action !== 'continue' || !run.payload.policy?.research_writing ||
+            !['paused', 'interrupted'].includes(run.status))
+          throw new ConflictException('仅暂停或中断的研究任务可调整后续检索');
+        run.control.research_mode = command.research_mode;
+      }
       let status = run.status;
       if (kind === "resume") {
         if (!["waiting_input", "paused", "interrupted"].includes(status))

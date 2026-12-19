@@ -1,3 +1,4 @@
+import { enforceComparison, type ComparisonCell } from './research-comparison.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { AgentResult, AgentCitation } from './document-agent.types.js';
@@ -82,7 +83,7 @@ export const coverageSchema = z.object({ candidate_version: z.number().int().non
 const recoveryCoverageSchema = coverageSchema.extend({
   recovery: coverageSchema.shape.recovery.extend({ question_ids: z.array(id).min(1).max(20).optional() }),
 });
-export type ResearchReview = z.infer<typeof recoveryCoverageSchema> & { deliverable: boolean; completeness: 'complete' | 'partial' };
+export type ResearchReview = z.infer<typeof recoveryCoverageSchema> & { comparison?: ComparisonCell[]; deliverable: boolean; completeness: 'complete' | 'partial' };
 
 export interface ResearchSupplement {
   step_id: string;
@@ -164,9 +165,9 @@ export function validateResearchReview(value: unknown, brief: ResearchBrief, can
 
 export function stopResearchSupplement(review: ResearchReview): ResearchReview {
   const gaps = review.items.filter(item => item.status !== 'covered' && !item.gap_declared);
-  if (!gaps.length) return { ...review, deliverable: true, recovery: { action: 'none', instruction: '' } };
-  return { ...review, recovery: { action: 'repair',
-    instruction: `停止补查。用已有证据回答以下问题，仍缺资料或有冲突时逐项明确说明：${gaps.map(item => `${item.question_id} ${item.reason}`).join('；')}` } };
+  if (!gaps.length) return enforceComparison({ ...review, deliverable: true, recovery: { action: 'none', instruction: '' } });
+  return enforceComparison({ ...review, deliverable: false, recovery: { action: 'repair',
+    instruction: `停止补查。用已有证据回答以下问题，仍缺资料或有冲突时逐项明确说明：${gaps.map(item => `${item.question_id} ${item.reason}`).join('；')}` } });
 }
 
 export function questionsForFailedClaims(report: VerificationReport, coverage: ResearchReview): string[] {

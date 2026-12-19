@@ -12,6 +12,9 @@ import { RESEARCH_BATCH_CHARS, type State, type StoredResearchReview } from './g
 import { candidateEvidence } from './candidate-evidence.js';
 import { type GraphRuntime } from './graph-runtime.js';
 
+import { supplementGain } from '../research-policy.js';
+import { checkComparison } from '../research-comparison.js';
+
 type Dependencies = Pick<
   GraphRuntime,
   | 'id'
@@ -136,7 +139,7 @@ export function createDeliveryNodes(dependencies: Dependencies) {
         const brief = await repo.artifact<ResearchBrief>(id, state.researchBrief);
         const dependencies = await completed(state);
         const previous =
-          recoveryV2 && state.researchReview
+          state.researchReview
             ? await repo.artifact<ResearchReview>(id, state.researchReview)
             : undefined;
         const stalled = stalledResearchQuestions(state.researchSupplements ?? [], dependencies);
@@ -159,7 +162,7 @@ export function createDeliveryNodes(dependencies: Dependencies) {
           )
             ? brief.questions.filter((question) => !stalled.has(question.id)).map((question) => question.id)
             : [];
-        const canResearch = recoveryV2
+        const canResearch = run.control?.research_mode === 'stop_search' ? false : recoveryV2
           ? eligibleQuestionIds.length > 0
           : !state.correctionCount &&
             !state.trace.supplement_count &&
@@ -179,8 +182,11 @@ export function createDeliveryNodes(dependencies: Dependencies) {
               }
             : undefined,
         );
+        const checked = researchSkill?.skill.skill_id === 'builtin-technical-comparison'
+          ? checkComparison(researchSkill.inputs, result, report) : report;
         await saveResearchReview(reportKey, {
-          ...report,
+          ...checked,
+          gain: supplementGain(previous, checked),
           source_keys: [
             state.primary,
             ...Object.values(

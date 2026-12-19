@@ -1,3 +1,4 @@
+import { recoveryPolicy } from '../research-policy.js';
 import { BadRequestException } from '@nestjs/common';
 import { interrupt } from '@langchain/langgraph';
 import { type WorkerOutput } from '../agent-runtime.types.js';
@@ -12,6 +13,7 @@ import { type GraphRuntime } from './graph-runtime.js';
 type Dependencies = Pick<
   GraphRuntime,
   | 'id'
+  | 'run'
   | 'generation'
   | 'request'
   | 'v2'
@@ -35,6 +37,7 @@ type Dependencies = Pick<
 export function createExecutionNodes(dependencies: Dependencies) {
   const {
     id,
+    run,
     generation,
     request,
     v2,
@@ -82,7 +85,7 @@ export function createExecutionNodes(dependencies: Dependencies) {
           environment: environment(state),
           plan: state.plan!,
           completed: done,
-          ...(recoveryV2 ? { researchSupplementQuestions } : {}),
+          ...(recoveryV2 || run?.control?.research_mode === 'stop_search' ? { researchSupplementQuestions } : {}),
           trace,
           execute: async () => {
             throw new Error('图节点负责步骤执行');
@@ -219,6 +222,7 @@ export function createExecutionNodes(dependencies: Dependencies) {
           failures: {
             [step.id]: {
               ...failure,
+              ...recoveryPolicy(failure.code, failure.retryable),
               message: error instanceof Error ? error.message : '步骤执行失败',
             },
           },

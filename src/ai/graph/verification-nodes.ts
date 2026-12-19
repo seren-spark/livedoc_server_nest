@@ -23,6 +23,7 @@ import { type GraphRuntime } from './graph-runtime.js';
 type Dependencies = Pick<
   GraphRuntime,
   | 'id'
+  | 'run'
   | 'generation'
   | 'request'
   | 'research'
@@ -52,6 +53,7 @@ type Dependencies = Pick<
 export function createVerificationNodes(dependencies: Dependencies) {
   const {
     id,
+    run,
     generation,
     request,
     research,
@@ -161,6 +163,15 @@ export function createVerificationNodes(dependencies: Dependencies) {
         let coverage = await repo.artifact<StoredResearchReview>(id, state.researchReview);
         const wantsResearch =
           report.recovery.action === 'research' || (report.passed && coverage.recovery.action === 'research');
+        if (!recoveryV2 && wantsResearch && run.control?.research_mode === 'stop_search') {
+          if (report.passed) {
+            coverage = { ...coverage, ...stopResearchSupplement(coverage) };
+            researchReview = state.researchReview + ':user-stop';
+            await saveResearchReview(researchReview, coverage);
+          } else {
+            report.recovery = { ...report.recovery, action: 'repair', instruction: '用户已停止检索。仅按现有依据修订，删除无据结论并标出缺口。' };
+          }
+        }
         if (recoveryV2 && (wantsResearch || coverage.completeness === 'partial')) {
           const brief = await repo.artifact<ResearchBrief>(id, state.researchBrief);
           const blocked = supplementBlock(
@@ -255,6 +266,11 @@ export function createVerificationNodes(dependencies: Dependencies) {
         recoveryInstruction: report.recovery.instruction,
         ...(recoveryV2 ? { researchRecoveryAction: report.recovery.action } : {}),
       };
+      if (report.recovery.action === 'research' && run.control?.research_mode === 'stop_search') {
+        report.recovery = { ...report.recovery, action: 'repair', instruction: '用户已停止检索，仅按已有证据修订并说明缺口。' };
+        common.researchRecoveryAction = 'repair';
+        common.recoveryInstruction = report.recovery.instruction;
+      }
       const targets = recoveryV2 ? report.research_question_ids : undefined;
       if (report.recovery.action === 'clarify')
         return {

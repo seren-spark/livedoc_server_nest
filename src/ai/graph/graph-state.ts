@@ -1,3 +1,4 @@
+import type { Gain } from '../research-policy.js';
 import { Annotation } from '@langchain/langgraph';
 import { type SupervisorTrace, type SupervisorDecision } from '../agent-supervisor.service.js';
 import type { ExecutionPlan } from '../document-agent.types.js';
@@ -7,7 +8,7 @@ import { type ResearchReview, type ResearchSupplement } from '../research-writin
 
 export const RESEARCH_BATCH_CHARS = 2400;
 export const SUPPLEMENT_TURNS = 4;
-export type StoredResearchReview = ResearchReview & { source_keys: string[] };
+export type StoredResearchReview = ResearchReview & { gain?: Gain; source_keys: string[] };
 export type StoredVerification = VerificationReport & {
   research_review_key?: string;
   research_question_ids?: string[];

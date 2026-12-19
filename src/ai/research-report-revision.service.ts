@@ -22,6 +22,7 @@ import { contentHash, type ResearchBrief, type ResearchReview } from './research
 import { ResearchReportWriterService } from './research-report-writer.service.js';
 import { applyReportGap, locateReportGap, reportGaps, type ReportGap } from './research-report-revision.js';
 import {
+  claimImpact,
   paragraphHash,
   originalTargets,
   trackParagraph,
@@ -36,6 +37,7 @@ interface SavedReport {
   tracking?: boolean;
 }
 interface Revision {
+  claims?: ReportTarget['claims'];
   target_id?: string;
   changes?: { title: string; from: number; to: number }[];
   gap: ReportGap;
@@ -54,7 +56,7 @@ interface RevisionRow {
 }
 
 function preview(revision: Revision, revisionId: string, version: number) {
-  const { gap, snapshot: _snapshot, target_id: _target, ...visible } = revision;
+  const { gap, snapshot: _snapshot, target_id: _target, claims: _claims, ...visible } = revision;
   return {
     ...visible,
     revision_id: revisionId,
@@ -119,7 +121,11 @@ export class ResearchReportRevisionService {
     const citationIds = delivery.result.citation_ids;
     const citations = delivery.citations.filter((c: AgentCitation) => citationIds.includes(c.id));
     const gaps = reportGaps(delivery.result.markdown, brief, coverage, citations);
-    const targets = originalTargets(id, delivery.result.markdown, brief, coverage, citations);
+    const verified = await this.repository.optionalArtifact<import('./evidence-verification.service.js').VerificationReport>(
+      runId, `verification:${delivery.candidate_version}`,
+    );
+    const claims = verified?.passed && verified.candidate_version === delivery.candidate_version ? verified.claims : [];
+    const targets = originalTargets(id, delivery.result.markdown, brief, coverage, citations, claims);
     await this.db.transaction(async (manager) => {
       const payload = JSON.stringify({ brief, gaps, tracking: true } satisfies SavedReport);
       const inserted = await manager.query(
@@ -246,8 +252,12 @@ export class ResearchReportRevisionService {
     const targets = new Map(rows.map((row) => [row.target_id, row]));
     const updates = [];
     for (const [targetId, row] of targets) {
-      const { gap } = json<ReportTarget>(row.payload);
-      const info = { target_id: targetId, section: gap.section, question: gap.question };
+      const target = json<ReportTarget>(row.payload);
+      const { gap } = target;
+      const info = { target_id: targetId, section: gap.section, question: gap.question,
+        ...(!inaccessible.has(targetId) && target.claims?.length ? {
+          claim_count: target.claims.length, affected_count: claimImpact(target, versions).affected.length,
+        } : {}) };
       if (inaccessible.has(targetId)) {
         updates.push({ ...info, state: 'unavailable' });
       } else if (

@@ -6,6 +6,8 @@ import type { AgentMessage, AgentResult, ExecutionPlan } from './document-agent.
 import type { DocumentAgentDto } from './document-agent.dto.js';
 import type { WorkerOutput } from './agent-runtime.types.js';
 import type { WritingSkillSnapshot } from './writing-skills.types.js';
+import { textBlocks } from './research-report-revision.js';
+import type { VerificationReport } from './evidence-verification.service.js';
 import type { RecoveryDecision } from './evidence-verification.service.js';
 import { RESEARCH_PROMPTS, RESEARCH_PROMPT_VERSION, RESEARCH_RECOVERY_COVERAGE, RESEARCH_RECOVERY_PROMPT_VERSION,
   RESEARCH_REPORT_BRIEF_PROMPT, RESEARCH_REPORT_FORMAT_VERSION, withResearchReportGuidance } from './research-prompts.js';
@@ -35,6 +37,18 @@ function preserveTarget(original: AgentResult, revised: AgentResult) {
       original.edits.map(({ id, operation, target }) => ({ id, operation, target })),
       revised.edits.map(({ id, operation, target }) => ({ id, operation, target })))) throw new Error('修订改变了候选类型或修改目标');
 }
+/** A single failing prose block can be repaired without letting the writer replace other sections. */
+export function repairBlock(markdown: string, report?: VerificationReport) {
+  const failed = report?.claims.filter(c => c.status !== 'supported') ?? [];
+  if (!failed.length) return;
+  const blocks = textBlocks(markdown);
+  if (blocks.length < 2) return;
+  return blocks.find(block => failed.every(({ location }) => location.field === 'markdown' &&
+    block.start <= location.start && block.end >= location.end) &&
+    !markdown.slice(block.start, block.end).includes('|') &&
+    !markdown.slice(markdown.lastIndexOf('\n', block.start - 1) + 1, block.start).trim());
+}
+
 export class ResearchWritingService {
   private options(role: string, trace_name: string, maxTokens: number, prompt_version = RESEARCH_PROMPT_VERSION) {
     return { role, trace_name, maxTokens, json: true, maxAttempts: 1, prompt_version };
@@ -75,13 +89,28 @@ export class ResearchWritingService {
   }
   async repair(request: DocumentAgentDto, brief: ResearchBrief, candidate: WorkerOutput, report: unknown, turn: ResearchTurn): Promise<AgentResult> {
     try {
-      const response = await turn(json('research_repair', withResearchReportGuidance(RESEARCH_PROMPTS.repair, brief.report_format), {
-        query: request.query, brief, candidate: candidate.result, quality_report: report,
+      const original = candidate.result;
+      const audit = report as { evidence?: VerificationReport; coverage?: ResearchReview } | undefined;
+      const block = original.kind === 'document' && audit?.coverage?.deliverable
+        ? repairBlock(original.markdown, audit.evidence) : undefined;
+      const scoped = original.kind === 'document' && block
+        ? { ...original, markdown: original.markdown.slice(block.start, block.end) } : original;
+      const instruction = block ? '仅返回修正后的当前段落，markdown 不含标题、换行、表格或其他章节。' : '';
+      const response = await turn(json('research_repair', withResearchReportGuidance(RESEARCH_PROMPTS.repair, brief.report_format) + instruction, {
+        query: request.query, brief, candidate: scoped, quality_report: report,
         evidence: candidate.evidence.map(([id, content]) => ({ id, content })),
       }), this.options('writer', 'research_repair', 6000, brief.report_format ? RESEARCH_REPORT_FORMAT_VERSION : undefined));
       const revised = validateAgentResult(parseModelJson(response.content ?? ''), request, new Set(candidate.citations.map(c => c.id)));
-      const original = candidate.result;
       preserveTarget(original, revised);
+      if (block && original.kind === 'document' && revised.kind === 'document') {
+        if (/[\r\n|]/u.test(revised.markdown.trim()) || /^\s*(?:#|>|[-+*] |\d+[.)] )/u.test(revised.markdown))
+          throw new Error('局部修复超出目标段落');
+        revised.markdown = original.markdown.slice(0, block.start) + revised.markdown.trim() + original.markdown.slice(block.end);
+        revised.title = original.title;
+        revised.citation_ids = [...new Set([...original.citation_ids, ...revised.citation_ids])]
+          .filter(id => revised.markdown.includes(`[${id}]`) || !original.markdown.includes(`[${id}]`));
+        validateAgentResult(revised, request, new Set(candidate.citations.map(c => c.id)));
+      }
       if (isDeepStrictEqual(original, revised)) throw new Error('修订未改变未通过的候选');
       return revised;
     } catch (error) { this.unavailable(error); }

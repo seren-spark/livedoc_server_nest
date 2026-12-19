@@ -11,7 +11,7 @@ import {
 import { Logger } from "@nestjs/common";
 import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import supertest from "supertest";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { bootstrap } from "../src/main.js";
 import { LlmService } from "../src/ai/llm.service.js";
 import { AgentRuntimeService } from "../src/ai/agent-runtime.service.js";
@@ -44,6 +44,9 @@ import { DocumentsService } from "../src/documents/documents.service.js";
 import { RetrievalService } from "../src/retrieval/retrieval.service.js";
 import { WikiService } from "../src/wiki/wiki.service.js";
 import { AppConfig } from "../src/config/app-config.js";
+import { GithubMarkdownSyncService } from '../src/documents/github-markdown-sync.service.js';
+import { GithubMarkdownClient, GithubSourceUnavailable } from '../src/documents/github-markdown-source.js';
+import { WikiRepository } from '../src/wiki/wiki.repository.js';
 
 const suite =
   process.env.GRAPH_MYSQL_TEST === "true" ? describe : describe.skip;
@@ -217,6 +220,97 @@ suite("LangGraph through real MySQL and HTTP", () => {
       .expect(202);
     return { input, id: response.body.run_id as string };
   };
+
+  test('GitHub Markdown sync isolates actors and withdraws superseded evidence', async () => {
+    const source = { id: `test-${randomUUID()}`, user_id: aliceContext.user_id, space_id: aliceContext.space_id,
+      owner: 'portfolio-fixture', repo: 'docs', ref: 'main', token_env: 'TEST_GITHUB_MARKDOWN_TOKEN' };
+    const otherContext = { ...aliceContext, user_id: 'user_bob' };
+    const env = { sources: process.env.GITHUB_MARKDOWN_SOURCES, token: process.env.TEST_GITHUB_MARKDOWN_TOKEN };
+    process.env.GITHUB_MARKDOWN_SOURCES = JSON.stringify([source]);
+    process.env.TEST_GITHUB_MARKDOWN_TOKEN = 'test-token';
+    try {
+      const db = app.get(DatabaseService);
+      const worker = app.get(IndexWorkerService);
+      const documents = app.get(DocumentsService);
+      const agent = app.get(DocumentAgentService);
+      const wiki = app.get(WikiService);
+      const connector = new GithubMarkdownSyncService(db, app.get(IndexJobsService));
+      const sha = 'a'.repeat(40), nextSha = 'b'.repeat(40);
+      const content = 'Beacon 回档窗口为 72 小时。';
+      const snapshot = jest.spyOn(GithubMarkdownClient.prototype, 'snapshot')
+        .mockResolvedValue({ revision: sha, files: [{ path: 'guide.md', sha }, { path: 'removed.md', sha }] });
+      const read = jest.spyOn(GithubMarkdownClient.prototype, 'read').mockResolvedValue(content);
+      const initial = await connector.syncForUser(source.id, aliceContext);
+      expect(initial.state).toBe('ready');
+      expect(initial.files).toHaveLength(2);
+      const enrolled = initial.files.find(file => file.path === 'guide.md')!;
+      const removed = initial.files.find(file => file.path === 'removed.md')!;
+      const first = await documents.getAccessible(enrolled.doc_id, aliceContext);
+      await worker.runOnce('portfolio-github', first.latest_index_job_id!);
+      const readScope = { private: true, team: false, public: false, document_ids: [first.doc_id] };
+      const search = () => api.post('/knowledge/search').set('Authorization', `Bearer ${alice}`)
+        .send({ query: 'Beacon 回档窗口', scope: readScope, expand_query: false }).expect(200);
+      expect((await search()).body.citations).toEqual([expect.objectContaining({ doc_id: first.doc_id })]);
+      expect(await connector.list(otherContext)).toEqual([]);
+      await expect(connector.syncForUser(source.id, otherContext)).rejects.toMatchObject({ status: 404 });
+      await api.get(`/documents/${first.doc_id}`).set('Authorization', `Bearer ${bob}`).expect(403);
+      await expect(documents.getWritable(first.doc_id, aliceContext)).rejects.toMatchObject({ status: 403 });
+      await connector.syncForUser(source.id, aliceContext);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect((await documents.require(first.doc_id)).document_version).toBe(1);
+
+      const citation = { id: 'from-github', title: first.title, kind: 'document' as const, doc_id: first.doc_id, version: 1 };
+      const wikiId = `wiki_${randomUUID()}`;
+      const now = new Date();
+      const payload = { title: '回档窗口', markdown: content, question: '回档窗口',
+        sources: [{ citation_id: citation.id, doc_id: first.doc_id, title: first.title, version: 1,
+          start_offset: 0, end_offset: content.length, excerpt_hash: createHash('sha256').update(content).digest('hex') }],
+        knowledge_snapshot: await wiki.knowledgeSnapshot(readScope, aliceContext),
+        review: { passed: true, issues: [] }, usage: { model_requests: 0, prompt_tokens: 0, completion_tokens: 0 } };
+      await app.get(WikiRepository).insert({ wiki_id: wikiId, space_id: aliceContext.space_id, owner_id: aliceContext.user_id,
+        origin_run_id: randomUUID(), revision: 1, status: 'published', payload, created_at: now, updated_at: now });
+      const proof = [{ wiki_id: wikiId, revision: 1 }];
+      await expect(agent.validateGraphSources([citation], proof, aliceContext)).resolves.toBeUndefined();
+
+      snapshot.mockResolvedValue({ revision: nextSha, files: [{ path: 'guide.md', sha: nextSha }] });
+      read.mockResolvedValue('Beacon 回档窗口更新为 48 小时。');
+      await connector.syncForUser(source.id, aliceContext);
+      expect((await documents.require(first.doc_id)).document_version).toBe(2);
+      await expect(documents.getAccessible(removed.doc_id, aliceContext)).rejects.toMatchObject({ status: 404 });
+      expect((await search()).body.citations).toEqual([]);
+      await expect(agent.validateGraphSources([citation], [], aliceContext)).rejects.toMatchObject({ status: 409 });
+      await expect(wiki.validateProofs(proof, aliceContext)).rejects.toMatchObject({ status: 409 });
+
+      delete process.env.TEST_GITHUB_MARKDOWN_TOKEN;
+      expect(await connector.syncForUser(source.id, aliceContext)).toMatchObject({ state: 'suspended', files: [] });
+      await expect(documents.getAccessible(first.doc_id, aliceContext)).rejects.toMatchObject({ status: 404 });
+      const stored = () => db.query<{content: string}>('SELECT content FROM knowledge_documents WHERE doc_id=?', [first.doc_id]);
+      expect((await stored())[0]!.content).toContain('48 小时');
+      process.env.TEST_GITHUB_MARKDOWN_TOKEN = 'test-token';
+      expect((await connector.syncForUser(source.id, aliceContext)).state).toBe('ready');
+      expect((await documents.getAccessible(first.doc_id, aliceContext)).document_version).toBe(4);
+      process.env.GITHUB_MARKDOWN_SOURCES = JSON.stringify([{ ...source, user_id: otherContext.user_id }]);
+      const reassigned = new GithubMarkdownSyncService(db, app.get(IndexJobsService));
+      snapshot.mockClear();
+      expect(await reassigned.syncForUser(source.id, otherContext)).toMatchObject({ state: 'suspended', files: [] });
+      expect(snapshot).not.toHaveBeenCalled();
+      await expect(documents.getAccessible(first.doc_id, aliceContext)).rejects.toMatchObject({ status: 404 });
+      expect((await stored())[0]!.content).toContain('48 小时');
+      snapshot.mockRejectedValue(new GithubSourceUnavailable());
+      const revoked = await connector.syncForUser(source.id, aliceContext);
+      expect((await stored())[0]!.content).toBe('');
+      expect(revoked).toMatchObject({ state: 'revoked', files: [] });
+      await api.get(`/documents/${first.doc_id}`).set('Authorization', `Bearer ${alice}`).expect(404);
+      await expect(agent.validateGraphSources([{ ...citation, version: 2 }], [], aliceContext)).rejects.toMatchObject({ status: 404 });
+      await expect(wiki.validateProofs(proof, aliceContext)).rejects.toMatchObject({ status: 404 });
+      expect((await search()).body.citations).toEqual([]);
+    } finally {
+      if (env.sources === undefined) delete process.env.GITHUB_MARKDOWN_SOURCES;
+      else process.env.GITHUB_MARKDOWN_SOURCES = env.sources;
+      if (env.token === undefined) delete process.env.TEST_GITHUB_MARKDOWN_TOKEN;
+      else process.env.TEST_GITHUB_MARKDOWN_TOKEN = env.token;
+    }
+  }, 90_000);
   const until = async (id: string, statuses: string[]): Promise<GraphRun> => {
     const end = Date.now() + 65000;
     while (Date.now() < end) {
@@ -512,6 +606,21 @@ suite("LangGraph through real MySQL and HTTP", () => {
     expect(replay.text).toContain("id: ");
     expect(replay.text).not.toContain("source_content");
   }, 120000);
+
+  test('research intervention persists, checks revision and leaves the execution budget intact', async () => {
+    const { id } = await create('ask');
+    const db = app.get(DatabaseService);
+    await db.query("UPDATE agent_runs SET status='paused' WHERE run_id=?", [id]);
+    const paused = await repo.get(id, aliceContext);
+    const input = { action: 'continue' as const, research_mode: 'stop_search' as const, expected_revision: paused.revision, request_id: randomUUID() };
+    await expect(repo.command(id, aliceContext, input, 'resume')).rejects.toMatchObject({ status: 409 });
+    await db.query("UPDATE agent_runs SET payload=JSON_SET(payload,'$.policy',JSON_OBJECT('research_writing',TRUE)) WHERE run_id=?", [id]);
+    const resumed = await repo.command(id, aliceContext, input, 'resume');
+    expect(resumed.control.research_mode).toBe('stop_search');
+    expect(resumed.budget).toEqual(paused.budget);
+    expect((await repo.command(id, aliceContext, input, 'resume')).revision).toBe(resumed.revision);
+    await expect(repo.command(id, aliceContext, { ...input, request_id: randomUUID() }, 'resume')).rejects.toMatchObject({ status: 409 });
+  });
 
   test("pause drains after current worker; resume reuses completed model calls", async () => {
     const entered = deferred<void>(),

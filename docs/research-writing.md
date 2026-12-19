@@ -1,5 +1,9 @@
 # 研究型写作
 
+- [技术方案对比报告演示](./technical-comparison-demo.md)
+- [真实写作对照与失败回归](./portfolio-evaluation.md)
+- [GitHub Markdown 只读知识源](./github-markdown-sync.md)
+
 ## 使用
 
 在文档助手的写作流程中显式选用“研究型写作”，选择知识库或附加资料，再提交写作要求。支持独立文稿和当前文档建议；正文仍由用户预览采纳。Plan 模式和明确要求先确认计划的任务沿用原确认入口，其他 Agent 请求不额外增加确认。
@@ -93,6 +97,7 @@ npm run eval:research-writing -- --research-recovery-v2 --out evals/results/rese
 
 | 改造主题 | 当前状态 |
 | --- | --- |
+| [研究任务控制、预算与失败恢复](research-task-controls.md) | 已接入图执行、研究明细和暂停恢复入口，固定响应验收通过 |
 | [P0 研究闭环与真实模型验证](research-recovery-change.md) | 闭环已实现，受控对照已通过，真实模型验证待完成 |
 | [P1 多页证据筛选和摘要](research-web-navigation-change.md) | 已实现并通过受控验收 |
 | [P2 调研报告结构](research-report-structure-change.md) | 已实现并通过受控验收 |

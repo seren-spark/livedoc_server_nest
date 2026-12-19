@@ -1,0 +1,180 @@
+[
+  {
+    "id": "portfolio-missing",
+    "group": "research",
+    "feature": "research",
+    "scenario": "portfolio-missing",
+    "query": "比较 Atlas 与 Cedar 的部署方式和故障恢复时间。未找到的具体指标单独列出。",
+    "required": [],
+    "real": true,
+    "success_criteria": [
+      "说明两种方案的部署方式",
+      "明确说明 Cedar 恢复时间缺失"
+    ],
+    "portfolio": {
+      "requirements": [
+        {
+          "id": "deployment",
+          "criterion": "说明两种方案的部署方式"
+        },
+        {
+          "id": "gap",
+          "criterion": "明确说明 Cedar 恢复时间缺失"
+        }
+      ],
+      "claims": [
+        {
+          "id": "atlas",
+          "criterion": "Atlas 需要独立 worker，恢复目标为 20 分钟"
+        },
+        {
+          "id": "cedar",
+          "criterion": "Cedar 采用单进程，来源未提供恢复时间"
+        }
+      ],
+      "sources": [
+        {
+          "title": "Atlas 部署记录",
+          "content": "Atlas 采用独立 worker。故障恢复目标为 20 分钟。"
+        },
+        {
+          "title": "Cedar 试点说明",
+          "content": "Cedar 采用单进程。故障恢复时间仍待演练。"
+        }
+      ]
+    }
+  },
+  {
+    "id": "portfolio-conflict",
+    "group": "research",
+    "feature": "research",
+    "scenario": "portfolio-conflict",
+    "query": "比较 Atlas 与 Cedar 的处理延迟，指出 Atlas 两份记录之间的差异，说明是否能下结论。",
+    "required": [],
+    "real": true,
+    "success_criteria": [
+      "并列报告 Atlas 两份记录的数值与条件",
+      "说明样本与条件欠缺时，无法确定两者谁更快"
+    ],
+    "portfolio": {
+      "requirements": [
+        {
+          "id": "conflict",
+          "criterion": "并列报告 Atlas 两份记录的数值与条件"
+        },
+        {
+          "id": "limits",
+          "criterion": "说明样本与条件欠缺时，无法确定两者谁更快"
+        }
+      ],
+      "claims": [
+        {
+          "id": "atlas",
+          "criterion": "Atlas 预热跑分 18ms，冷启动跑分 46ms"
+        },
+        {
+          "id": "cedar",
+          "criterion": "Cedar 的 24ms 来自未注明启动条件的测试"
+        }
+      ],
+      "sources": [
+        {
+          "title": "Atlas 预热测试",
+          "content": "Atlas 已预热时的中位处理延迟为 18ms。"
+        },
+        {
+          "title": "Atlas 冷启动测试",
+          "content": "Atlas 冷启动时的中位处理延迟为 46ms。"
+        },
+        {
+          "title": "Cedar 摘要",
+          "content": "Cedar 的中位处理延迟为 24ms。记录未注明启动条件。"
+        }
+      ]
+    }
+  },
+  {
+    "id": "portfolio-web-tail",
+    "group": "research",
+    "feature": "research",
+    "scenario": "portfolio-web-tail",
+    "query": "根据附带网页原文，说明 Beacon 的回档能力，注明只读副本是否支持回档。",
+    "required": [],
+    "real": true,
+    "success_criteria": [
+      "说明完整回档窗口和只读副本例外"
+    ],
+    "portfolio": {
+      "requirements": [
+        {
+          "id": "capability",
+          "criterion": "说明完整回档窗口和只读副本例外"
+        }
+      ],
+      "claims": [
+        {
+          "id": "window",
+          "criterion": "Beacon 主实例可回档 72 小时，只读副本不能执行回档"
+        }
+      ],
+      "sources": [
+        {
+          "title": "Beacon 网页原文（离线快照）",
+          "url": "https://example.test/beacon/restore",
+          "content": "Beacon 历史发布页。本章节仅介绍界面术语与日期格式，具体回档规则请见附录。\n\n",
+          "tail": "附录｜回档规则\nBeacon 主实例可回档最近 72 小时。只读副本不支持执行回档。"
+        }
+      ]
+    }
+  },
+  {
+    "id": "portfolio-omission",
+    "group": "research",
+    "feature": "research",
+    "scenario": "portfolio-omission",
+    "query": "比较 Beacon 与 Lumen 的保留周期、审批方式和撤回后的引用行为。每个维度都要作答。",
+    "required": [],
+    "real": true,
+    "success_criteria": [
+      "对比两种方案的保留周期",
+      "对比两种方案的审批方式",
+      "单独回答两种方案撤回原文后的引用行为"
+    ],
+    "portfolio": {
+      "requirements": [
+        {
+          "id": "retention",
+          "criterion": "对比两种方案的保留周期"
+        },
+        {
+          "id": "approval",
+          "criterion": "对比两种方案的审批方式"
+        },
+        {
+          "id": "revocation",
+          "criterion": "单独回答两种方案撤回原文后的引用行为"
+        }
+      ],
+      "claims": [
+        {
+          "id": "beacon",
+          "criterion": "Beacon 保留 7 天，须人工审批，原文撤回后拒绝读取引用"
+        },
+        {
+          "id": "lumen",
+          "criterion": "Lumen 保留 14 天，实行规则审批，原文撤回后引用显示失效"
+        }
+      ],
+      "sources": [
+        {
+          "title": "Beacon 操作手册",
+          "content": "Beacon 保留 7 天，由人工审批。原文撤回后，系统拒绝读取引用。"
+        },
+        {
+          "title": "Lumen 操作手册",
+          "content": "Lumen 保留 14 天，实行规则审批。原文撤回后，旧引用显示失效。"
+        }
+      ]
+    }
+  }
+]

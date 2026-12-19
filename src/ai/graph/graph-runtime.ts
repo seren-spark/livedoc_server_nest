@@ -14,6 +14,8 @@ import type { AuthService } from '../../auth/auth.service.js';
 import type { EvidenceVerificationService } from '../evidence-verification.service.js';
 import { activeStepOutputs } from '../step-versions.js';
 import type { ResearchWritingService } from '../research-writing.service.js';
+import { researchAllowance } from '../research-policy.js';
+import { researchChapterCount } from '../research-writing.service.js';
 import { focusResearchBrief, type ResearchBrief } from '../research-writing.js';
 import type { WritingSkillSnapshot } from '../writing-skills.types.js';
 import { RESEARCH_RECOVERY_POLICY } from './graph-policy.js';
@@ -163,6 +165,7 @@ export async function createGraphRuntime(
     supervisorTurns = 0,
     otherWorkerTurns = 0,
   ) => {
+    if (run.control?.research_mode === 'stop_search') return 'user_stop';
     if (
       state.correctionCount >= correctionLimit ||
       state.trace.supplement_count >= RESEARCH_RECOVERY_POLICY.supplement_limit ||
@@ -236,6 +239,13 @@ export async function createGraphRuntime(
     if (research && state.researchBrief) {
       const brief = await repo.artifact<ResearchBrief>(id, state.researchBrief);
       const supplement = step && state.researchSupplements?.find((item) => item.step_id === step.id);
+      const width = step && state.decision?.action === 'dispatch' ? state.decision.task_ids.length : 1;
+      env.researchAllowance = researchAllowance(budget, config, researchChapterCount(request, researchSkill!, brief),
+        width, run.control?.research_mode === 'stop_search');
+      if (supplement || !step || state.researchSupplementOrigins?.[step.id]) {
+        env.priorSearches = [...new Set(Object.values(dependencies).flatMap(d => d.research_progress?.seen_queries ?? []))];
+      }
+      emit('research_budget', { task_id: step?.id ?? 'primary', ...env.researchAllowance });
       env.research_brief = supplement ? focusResearchBrief(brief, supplement.question_ids) : brief;
     }
     env.knowledge_snapshot = b.knowledge_snapshot;

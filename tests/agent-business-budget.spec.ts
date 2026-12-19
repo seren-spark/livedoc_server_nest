@@ -1,6 +1,19 @@
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, rmdirSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { summarizePortfolio } from '../scripts/research-portfolio.js';
 import { reserveBusinessModelRequest } from '../scripts/agent-business-budget.js';
+
+test('charges unreported attempts once and separates judge cost from writing', () => {
+  const portfolio_rubric = { requirements: [], claims: [], sources: [] };
+  const summary = summarizePortfolio([
+    { status: 'pass', portfolio_rubric, generation_duration_ms: 40, duration_ms: 80,
+      attempts: [{ budget: { charged_tokens: 12, prompt_tokens: 8, completion_tokens: 4 } }], judge_usage: { prompt_tokens: 5 } },
+    { status: 'fail', portfolio_rubric, duration_ms: 20,
+      attempts: [{ budget: { charged_tokens: 100, estimated_requests: 1 } }] },
+  ]);
+  expect(summary).toMatchObject({ tokens_per_success: 112, measured_task_tokens: 12, estimated_requests: 1,
+    judge_tokens: 5, elapsed_ms_per_success: 60 });
+});
 
 describe('real business evaluation request cap', () => {
   let directory: string;
@@ -23,6 +36,15 @@ describe('real business evaluation request cap', () => {
       .toThrow('100次模型请求上限');
     expect(dispatched).toBe(100);
     expect(JSON.parse(readFileSync(path, 'utf8')).requests).toBe(100);
+  });
+
+  test('isolates the second lane from unused first-lane capacity while retaining the hard cap', () => {
+    const path = join(directory, 'counter.json');
+    writeFileSync(path, '{"requests":94}');
+    reserveBusinessModelRequest(path, 97);
+    for (let i = 0; i < 3; i++) reserveBusinessModelRequest(path, 98);
+    expect(() => reserveBusinessModelRequest(path, 98)).toThrow('本组');
+    expect(JSON.parse(readFileSync(path, 'utf8')).requests).toBe(98);
   });
 
   test('uses persisted state and fails closed for an invalid counter', () => {

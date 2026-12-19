@@ -2,6 +2,8 @@ import { CURRENT_SCHEMA_VERSION } from './migration-version.js';
 
 export const REQUIRED_SCHEMA_COLUMNS = {
   research_report_targets: ['target_id','doc_id','payload','state','revision_id','report_version','lease_id','next_check'],
+  github_source_sync: ['source_id','lease_id','lease_until','state','revision','checked_at','error'],
+  github_source_files: ['source_id','doc_id','path','blob_sha','active'],
   research_report_sources: ['target_id','source_id','checked_version'],
   research_reports: ['doc_id','origin_run_id','payload'],
   research_report_revisions: ['revision_id','doc_id','question_id','base_version','adopted_version','payload','created_at'],

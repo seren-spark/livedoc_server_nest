@@ -36,6 +36,7 @@ const child = spawn(
       NODE_ENV: "test",
       RAG_RUNTIME_MODE: "test",
       GRAPH_MYSQL_TEST: "true",
+      GITHUB_MARKDOWN_SOURCES: '[]', GITHUB_MARKDOWN_RETIRED_IDS: '',
       METADATA_STORE: "mysql",
       INDEX_JOB_STORE: "mysql",
       IMPORT_JOB_STORE: "mysql",

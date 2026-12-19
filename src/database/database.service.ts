@@ -9,6 +9,7 @@ import { WIKI_SCHEMA } from './wiki-schema.js';
 import { AGENT_GRAPH_COLUMNS, AGENT_GRAPH_SCHEMA } from './agent-graph-schema.js';
 import { WRITING_SKILLS_SCHEMA } from '../ai/writing-skills.schema.js';
 import { WRITING_PREFERENCES_SCHEMA } from '../ai/writing-preferences.schema.js';
+import { GITHUB_SOURCE_SCHEMA } from './github-source-schema.js';
 
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
@@ -95,6 +96,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     for (const sql of CONVERSATION_CONSTRAINTS_SCHEMA) await this.query(sql);
     for (const sql of WRITING_SKILLS_SCHEMA) await this.query(sql);
     for (const sql of WRITING_PREFERENCES_SCHEMA) await this.query(sql);
+    for (const sql of GITHUB_SOURCE_SCHEMA) await this.query(sql);
     await this.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
       version VARCHAR(128) PRIMARY KEY, applied_at DATETIME(6) NOT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);

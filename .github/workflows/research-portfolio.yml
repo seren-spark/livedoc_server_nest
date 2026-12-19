@@ -1,0 +1,47 @@
+name: Research portfolio evaluation
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 1 * * 1'
+permissions:
+  contents: read
+jobs:
+  paired-evaluation:
+    if: github.event_name == 'workflow_dispatch' || vars.PORTFOLIO_SCHEDULE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: controlled-evaluation
+          MYSQL_ROOT_HOST: '%'
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pcontrolled-evaluation"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+    env:
+      GRAPH_TEST_DATABASE_URL: mysql://root:controlled-evaluation@127.0.0.1:3306/mysql
+      LLM_API_KEY: ${{ secrets.PORTFOLIO_LLM_API_KEY }}
+      LLM_BASE_URL: ${{ vars.PORTFOLIO_LLM_BASE_URL || 'https://api.openai.com/v1' }}
+      LLM_MODEL: ${{ vars.PORTFOLIO_LLM_MODEL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Evaluate ordinary and research writing
+        if: env.LLM_API_KEY != '' && env.LLM_MODEL != ''
+        run: npm run eval:research-portfolio -- --out evals/results/portfolio-ci
+      - name: Report missing provider configuration
+        if: env.LLM_API_KEY == '' || env.LLM_MODEL == ''
+        run: echo 'Configure PORTFOLIO_LLM_API_KEY and PORTFOLIO_LLM_MODEL to run the real-model comparison.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: research-portfolio
+          path: evals/results/portfolio-ci/
+          if-no-files-found: ignore

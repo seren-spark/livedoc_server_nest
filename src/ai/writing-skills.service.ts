@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { comparisonAxes } from './research-comparison.js';
 import { randomUUID } from 'node:crypto';
 import { Ajv } from 'ajv';
 import type { AccessContext } from '../common/types.js';
@@ -69,6 +70,27 @@ export const BUILTIN_WRITING_SKILLS: readonly WritingSkill[] = [
     ],
     allowed_tools: [...builtinTools, 'read_research_notes', ...PERSONAL_WEB_TOOLS.map(tool => tool.function.name)],
     acceptance: ['逐项回答用户的必答问题，不能只有标题。', '关键结论与附近引用对应，不扩大证据的条件与范围。', '缺少案例、指标或来源存在冲突时明确说明，不编造。'],
+  },
+  {
+    skill_id: 'builtin-technical-comparison', revision: 1, builtin: true, enabled: true, workflow: 'research_writing',
+    name: '技术方案对比报告',
+    description: '对照候选方案的适用条件和取舍，生成可逐项核对依据的比较报告。',
+    parameters: [
+      { name: 'options', label: '候选方案', required: true },
+      { name: 'dimensions', label: '对比维度', required: true },
+      { name: 'source_scope', label: '资料范围与口径', required: true },
+      { name: 'report_format', label: '报告结构', required: true, options: [RESEARCH_REPORT_OPTIONS[0]] },
+    ],
+    steps: [
+      { id: 'read_sources', capability: 'read', description: '核对所选资料是否覆盖{{options}}。记录来源日期、适用条件及{{source_scope}}。', depends_on: [] },
+      { id: 'research_questions', capability: 'search', description: '对照{{dimensions}}逐项研究候选方案。只在用户授权的资料范围内检索，保留分歧与缺项。', depends_on: ['read_sources'] },
+    ],
+    allowed_tools: [...builtinTools, 'read_research_notes', ...PERSONAL_WEB_TOOLS.map(tool => tool.function.name)],
+    acceptance: [
+      '交付适用场景与结论、证据对照表，以及冲突与缺口。使用 Markdown 表格，行首和列头逐字使用输入的维度与方案名，事实格用 [citation_id]，冲突列出双方引用，缺项只写“资料不足”。对照表按所有指定维度逐项列出各方案，单元格中的事实需引用其原始来源。',
+      '对照表标明日期、度量口径和前提。证据冲突时保留各方数值及各自来源，缺项标为资料不足。',
+      '区分有原文支持的事实与基于事实的建议。用户说明的资料范围不得扩大系统实际授权。',
+    ],
   },
   {
     skill_id: 'builtin-technical-article', revision: 1, builtin: true, enabled: true,
@@ -195,6 +217,11 @@ export class WritingSkillsService {
     for (const { name, label, options } of skill.parameters) {
       if (options && inputs[name]?.trim() && !options.some(option => option.value === inputs[name]))
         throw new BadRequestException(`请选择有效的${label}`);
+    }
+    if (skill.skill_id === 'builtin-technical-comparison') {
+      const { options, dimensions } = comparisonAxes(inputs);
+      if (options.length < 2 || !dimensions.length || options.length * dimensions.length > 100)
+        throw new BadRequestException('请用顿号或逗号分隔至少两个方案及对比维度，最多对比 100 个单元格');
     }
     const templateId = selection.template_id ?? skill.template_id;
     const template = templateId ? await this.workspace.getTemplate(context, templateId) : undefined;

@@ -37,11 +37,15 @@ jobs:
       - run: npm test -- --runTestsByPath tests/model-governance.spec.ts tests/model-runtime-routing.spec.ts tests/evidence-selection.spec.ts tests/evidence-protocol.spec.ts tests/embedding-reuse.spec.ts tests/agent-metrics.spec.ts tests/agent-quality-report.spec.ts --silent
       - run: npm test -- --runTestsByPath tests/evidence-verification.spec.ts tests/step-versions.spec.ts tests/graph-policy.spec.ts tests/writing-skills.spec.ts tests/writing-preferences.spec.ts tests/task-evidence.spec.ts tests/agent-enhancement-evaluation.spec.ts --silent
       - run: npm test -- --runTestsByPath tests/worker-lease.spec.ts tests/parity.unit.spec.ts --silent
-      - run: npm run test:graph:mysql -- --testNamePattern 'constraint state transactions|P0'
+      - run: npm run test:graph:mysql -- --testNamePattern 'constraint state transactions|P0|GitHub Markdown sync|research intervention|pause drains'
       - run: npm run eval:agent-business
       - run: npm run eval:agent-business -- --switching
       - run: npm run eval:agent-capacity
       - run: npm run eval:agent-business -- --enhancements
+      - run: npm run validate:research-portfolio
+      - run: npm test -- --runTestsByPath tests/github-markdown-source.spec.ts tests/research-policy.spec.ts tests/research-comparison.spec.ts tests/research-report-revision.spec.ts tests/research-writing.spec.ts --silent
+      - run: npm run eval:research-writing -- --research-recovery-v2 --case research-report-revision,research-recovery-two,research-recovery-stalled,research-recovery-budget,research-recheck
+      - run: npm run eval:agent-regressions
       - uses: actions/upload-artifact@v4
         if: always()
         with:

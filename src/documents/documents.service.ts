@@ -7,6 +7,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { isDeepStrictEqual } from 'node:util';
+import { GITHUB_DOCUMENT_PREFIX } from './github-markdown-source.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { EntityManager } from 'typeorm';
 import type { DocumentCreateDto, DocumentUpdateDto } from '../common/dto.js';
@@ -248,6 +249,7 @@ export class DocumentsService {
   async ownedPrivate(context: AccessContext, manager?: import('typeorm').EntityManager): Promise<DocumentRecord[]> {
     if (this.database.metadataEnabled) {
       const sql = `SELECT * FROM knowledge_documents d WHERE d.visibility='private' AND d.space_id=? AND d.owner_id=?
+        AND LEFT(d.doc_id, 6) <> 'ghsrc_'
         AND NOT EXISTS (SELECT 1 FROM article_drafts a WHERE a.article_id=d.doc_id)${manager ? ' FOR UPDATE' : ''}`;
       const rows = manager ? await manager.query(sql, [context.space_id, context.user_id])
         : await this.database.query(sql, [context.space_id, context.user_id]);
@@ -304,6 +306,7 @@ export class DocumentsService {
   }
 
   async assertUnmanaged(docId: string, manager?: EntityManager): Promise<void> {
+    if (docId.startsWith(GITHUB_DOCUMENT_PREFIX)) throw new ForbiddenException('GitHub 来源文档为只读');
     if (await this.articles?.get(docId, manager)) throw new ForbiddenException('Use the article publishing API to change this document.');
   }
 

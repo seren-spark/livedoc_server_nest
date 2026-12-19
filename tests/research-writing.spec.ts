@@ -41,6 +41,20 @@ describe('research writing boundaries', () => {
     expect(turn).toHaveBeenCalledTimes(1);
   });
 
+  test('repairs only the single faulty paragraph and keeps all unrelated text and title', async () => {
+    const input = { ...request('agent'), output_target: 'new_document' as const };
+    input.editor_snapshot.selection.text = '';
+    const result = await new ResearchWritingService().repair(input, brief, candidate, {
+      coverage: { deliverable: true },
+      evidence: { claims: [{ status: 'unsupported', location: { field: 'markdown', start: 0, end: 4 } }] },
+    }, async messages => {
+      const data = JSON.parse(messages[1]!.content!);
+      expect(data.candidate.markdown).toBe('原理说明 [e1]');
+      return { role: 'assistant', content: JSON.stringify({ ...data.candidate, title: '修改标题', markdown: '修订后的原理 [e1]' }) };
+    });
+    expect(result).toMatchObject({ title: '文章', markdown: '修订后的原理 [e1]\n\n限制缺少资料。 [e1]' });
+  });
+
   test('retains report guidance through chapter writing, integration, review and repair', async () => {
     const service = new ResearchWritingService();
     const selected = { ...brief, report_format: 'comparison' as const };

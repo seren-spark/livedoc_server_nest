@@ -60,6 +60,8 @@ export interface WorkerEnvironment {
       limit: number,
     ) => Promise<void>;
   };
+  researchAllowance?: { reserve: number; searches: number; reason?: string };
+  priorSearches?: string[];
   researchManaged?: boolean;
   modelProgress?: boolean;
   features?: { verification?: boolean; skills?: boolean; preferences?: boolean; context?: boolean; research_writing?: boolean; web_summary_version?: string };

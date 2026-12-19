@@ -68,7 +68,10 @@
     "eval:agent-capacity": "node --max-old-space-size=768 --loader ts-node/esm/transpile-only scripts/evaluate-agent-business.ts --capacity",
     "validate:research-writing": "node --loader ts-node/esm/transpile-only scripts/evaluate-agent-business.ts --research --validate-only",
     "eval:research-writing": "node --max-old-space-size=768 --loader ts-node/esm/transpile-only scripts/evaluate-agent-business.ts --research",
-    "eval:research-writing:real": "node --max-old-space-size=768 --loader ts-node/esm/transpile-only scripts/evaluate-agent-business.ts --research --real"
+    "eval:research-writing:real": "node --max-old-space-size=768 --loader ts-node/esm/transpile-only scripts/evaluate-agent-business.ts --research --real",
+    "validate:research-portfolio": "node --loader ts-node/esm/transpile-only scripts/evaluate-agent-business.ts --research --portfolio --validate-only",
+    "eval:research-portfolio": "node scripts/compare-research-portfolio.mjs",
+    "eval:agent-regressions": "node scripts/replay-agent-regressions.mjs"
   },
   "dependencies": {
     "@fastify/multipart": "^10.1.0",

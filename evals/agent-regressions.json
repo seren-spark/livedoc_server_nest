@@ -1,0 +1,34 @@
+[
+  {
+    "id": "research-unsupported-citation",
+    "category": "unsupported_citation",
+    "suite": "research",
+    "fixture": "research-recheck",
+    "provenance": "研究写作受控验收中的持续无依据候选",
+    "expected": "候选中的错误结论持续存在时停止交付，并保留核验失败原因"
+  },
+  {
+    "id": "business-constraint-revision",
+    "category": "ignored_constraint",
+    "suite": "business",
+    "fixture": "memory-revise",
+    "provenance": "业务验收中的长会话修订",
+    "expected": "按新约束执行，旧约束与新约束冲突时使用用户最后确认的要求"
+  },
+  {
+    "id": "business-selection-scope",
+    "category": "wrong_selection",
+    "suite": "business",
+    "fixture": "edit-selection",
+    "provenance": "业务验收中的局部编辑",
+    "expected": "候选只作用于目标选区，选区外内容无改动"
+  },
+  {
+    "id": "business-checkpoint-reuse",
+    "category": "duplicate_after_resume",
+    "suite": "business",
+    "fixture": "recovery-restart",
+    "provenance": "2026-11-09 业务回归恢复专项记录",
+    "expected": "执行阶段暂停并重启后复用已完成步骤，同一任务只交付一次"
+  }
+]

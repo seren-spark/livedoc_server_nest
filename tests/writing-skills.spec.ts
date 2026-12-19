@@ -53,13 +53,32 @@ describe('writing skill lifecycle and snapshots', () => {
 
   test.each(BUILTIN_WRITING_SKILLS)('maps $name into a bounded DAG with original acceptance rules', async (builtin) => {
     const { service } = setup();
-    const snapshot = await service.snapshot(alice, { skill_id: builtin.skill_id, skill_revision: builtin.revision });
+    const skill_inputs = Object.fromEntries(builtin.parameters.filter(parameter => parameter.required)
+      .map(parameter => [parameter.name, parameter.options?.[0]?.value ?? '验收输入']));
+    if (builtin.skill_id === 'builtin-technical-comparison') skill_inputs.options = '方案甲、方案乙';
+    const snapshot = await service.snapshot(alice, { skill_id: builtin.skill_id, skill_revision: builtin.revision, skill_inputs });
     const plan = service.toPlan(snapshot, '按当前用户要求写作');
     expect(plan.goal).toBe('按当前用户要求写作');
     expect(plan.steps).toHaveLength(builtin.steps.length);
     expect(plan.steps.length).toBeLessThanOrEqual(5);
     expect(plan.constraints).toEqual(builtin.acceptance);
     expect(JSON.stringify(plan)).not.toContain('{{');
+  });
+
+  test.each([
+    ['Atlas、Cedar', '部署方式、故障恢复时间', '两份部署与演练资料'],
+    ['Beacon、Lumen', '保留周期、审批、撤回', '两份操作手册'],
+  ])('builds a reusable technical comparison for %s', async (options, dimensions, source_scope) => {
+    const { service } = setup();
+    const selection = { skill_id: 'builtin-technical-comparison' };
+    await expect(service.snapshot(alice, selection)).rejects.toMatchObject({ status: 400 });
+    const snapshot = await service.snapshot(alice, { ...selection,
+      skill_inputs: { options, dimensions, source_scope, report_format: 'comparison' } });
+    const plan = service.toPlan(snapshot, '整理方案对比');
+    expect(snapshot.skill.workflow).toBe('research_writing');
+    expect(JSON.stringify(plan)).toContain(options);
+    expect(JSON.stringify(plan)).toContain(dimensions);
+    expect(JSON.stringify(plan)).toContain(source_scope);
   });
 
   test('publishes optional report choices, validates selections and preserves choices in a copied skill', async () => {

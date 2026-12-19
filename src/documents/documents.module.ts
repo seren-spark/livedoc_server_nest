@@ -15,12 +15,15 @@ import { ArticleInteractionsService } from '../articles/article-interactions.ser
 import { ArticleInteractionsController } from '../articles/article-interactions.controller.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { WorkspaceModule } from '../workspace/workspace.module.js';
+import { GithubMarkdownSyncController } from './github-markdown-sync.controller.js';
+import { GithubMarkdownSyncService } from './github-markdown-sync.service.js';
 
 @Module({
   imports: [forwardRef(() => IndexingModule), forwardRef(() => RetrievalModule), forwardRef(() => WorkspaceModule), LlmModule, MemoryModule, AuthModule],
-  controllers: [DocumentsController, ArticlesController, ArticleInteractionsController],
+  controllers: [DocumentsController, ArticlesController, ArticleInteractionsController, GithubMarkdownSyncController],
   providers: [
     DocumentsService,
+    GithubMarkdownSyncService,
     ArticlesService,
     ArticleInteractionsService,
     AssetsService,

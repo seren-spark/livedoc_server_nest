@@ -22,6 +22,26 @@ export class GithubSourceUnavailable extends Error {}
 export class GithubAccessUnconfirmed extends GithubSourceUnavailable {}
 export class GithubRateLimited extends Error {}
 
+export const SYNC_LIMITS = {
+  sourceConcurrency: 3, downloadConcurrency: 8, requestMs: 55_000,
+  pollMs: 60_000, leaseSeconds: 90, maxBackoffMs: 900_000,
+  maxFiles: 250, maxFileBytes: 512 * 1024,
+  maxAutoRepairs: 2, repairDelaySeconds: 120,
+} as const;
+
+// Wait for the entire batch. A fast timeout must not mask a slower access denial.
+export async function readGithubBatch<T>(tasks: Promise<T>[]): Promise<T[]> {
+  const results = await Promise.allSettled(tasks);
+  const errors = results.flatMap(result => result.status === 'rejected' ? [result.reason as unknown] : []);
+  if (errors.length) {
+    throw errors.find(error => error instanceof GithubSourceUnavailable && !(error instanceof GithubAccessUnconfirmed))
+      ?? errors.find(error => error instanceof GithubAccessUnconfirmed)
+      ?? errors.find(error => error instanceof GithubRateLimited)
+      ?? errors[0];
+  }
+  return results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+}
+
 export async function syncSourcePool<T>(items: T[], run: (item: T) => Promise<void>, onError: (item: T) => void) {
   let index = 0;
   const worker = async () => {
@@ -30,7 +50,7 @@ export async function syncSourcePool<T>(items: T[], run: (item: T) => Promise<vo
       try { await run(item); } catch { onError(item); }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(3, items.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(SYNC_LIMITS.sourceConcurrency, items.length) }, worker));
 }
 
 export function parseGithubSources(value = '[]'): GithubSource[] {
@@ -60,14 +80,14 @@ export class GithubMarkdownClient {
     if (tree.truncated) throw new Error('GitHub Markdown tree is incomplete');
     const files = tree.tree.filter(file => file.type === 'blob' && ['100644', '100755'].includes(file.mode) &&
       /\.(md|markdown)$/iu.test(file.path));
-    if (files.length > 250 || files.some(file => file.path.length > 500 || (file.size ?? 0) > 512 * 1024))
+    if (files.length > SYNC_LIMITS.maxFiles || files.some(file => file.path.length > 500 || (file.size ?? 0) > SYNC_LIMITS.maxFileBytes))
       throw new Error('GitHub Markdown source exceeds the supported size');
     return { revision: tree.sha, files: files.map(({ path, sha }) => ({ path, sha })) };
   }
 
   async read(source: GithubSource, token: string, sha: string, signal: AbortSignal) {
     const result = z.object({ sha: objectId, encoding: z.literal('base64'), content: z.string(),
-      size: z.number().int().nonnegative().max(512 * 1024) }).parse(
+      size: z.number().int().nonnegative().max(SYNC_LIMITS.maxFileBytes) }).parse(
       await this.get(source, token, `git/blobs/${encodeURIComponent(sha)}`, signal),
     );
     const bytes = Buffer.from(result.content, 'base64');

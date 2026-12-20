@@ -1,3 +1,4 @@
+import { RESEARCH_LIMITS } from './research-policy.js';
 import { BadRequestException, Injectable, Optional } from "@nestjs/common";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -105,7 +106,7 @@ export class AgentRuntimeService {
     ).length;
     let modelAttempt;
     try {
-      modelAttempt = this.llm.agentAttempt({ ...callOptions, requiredContextTokens: count + maxOutputTokens + 1024 }, tools.length);
+      modelAttempt = this.llm.agentAttempt({ ...callOptions, requiredContextTokens: count + maxOutputTokens + RESEARCH_LIMITS.requestOverhead }, tools.length);
     } catch {
       // If no configured window fits, retain the existing bounded tool-result compaction path.
       modelAttempt = this.llm.agentAttempt(callOptions, tools.length);
@@ -113,7 +114,7 @@ export class AgentRuntimeService {
     const budget =
       modelAttempt.contextWindow -
       maxOutputTokens -
-      1024;
+      RESEARCH_LIMITS.requestOverhead;
     while (count > budget) {
       const old = messages.find(
         (message) =>
@@ -183,7 +184,7 @@ export class AgentRuntimeService {
       }
     }
     if (
-      count + maxOutputTokens + 1024 >
+      count + maxOutputTokens + RESEARCH_LIMITS.requestOverhead >
       modelAttempt.contextWindow
     )
       throw new BadRequestException(
@@ -205,16 +206,16 @@ export class AgentRuntimeService {
     const limits = {
       tokens: this.config.agentMaxTotalTokens,
       requests: this.config.agentMaxModelRequests - (finalization ? 0
-        : Math.min(environment.features?.verification ? 6 : 2, this.config.agentMaxModelRequests - 1)),
+        : Math.min(environment.features?.verification ? RESEARCH_LIMITS.finalizationRequests : 2, this.config.agentMaxModelRequests - 1)),
     };
     const finalizationReserve = finalization ? 0 : environment.researchAllowance?.reserve ?? this.config.agentFinalizationTokens;
-    callOptions.requiredContextTokens = count + maxOutputTokens + 1024;
+    callOptions.requiredContextTokens = count + maxOutputTokens + RESEARCH_LIMITS.requestOverhead;
     const excludedProfiles: string[] = [];
     for (let attempt = 1; ; attempt++) {
       stageSignal.throwIfAborted();
       const settle = await reserveWorkerModelBudget(
         environment,
-        count + 1024,
+        count + RESEARCH_LIMITS.requestOverhead,
         maxOutputTokens,
         limits,
         finalizationReserve,
@@ -342,47 +343,10 @@ export class AgentRuntimeService {
     }
   }
 
-  async runWorker(input: WorkerInput): Promise<WorkerOutput> {
-    const { step } = input;
-    const environment: WorkerEnvironment = {
-      ...input.environment,
-      task_id: input.task_id,
-      agent_role: input.role,
-    };
-    input = { ...input, environment };
-    const { request, context, signal } = environment;
-    signal.throwIfAborted();
-    const expectedRole =
-      step?.capability === "read"
-        ? "reader"
-        : step?.capability === "search"
-          ? "researcher"
-          : "primary";
-    if (input.role !== expectedRole) throw new Error("任务角色与执行步骤不符");
-    const state: WorkerState = {
-      citations: new Map(),
-      evidence: new Map(),
-      observations: [],
-      readRegions: new Set(),
-      selectionRead: false,
-      wikiReads: [],
-      wikiChecks: [],
-      wikiFallbacks: [],
-    };
-    const { citations, evidence, readRegions } = state;
-    const research = environment.features?.research_writing && environment.research_brief;
-    const reportFormat = research && input.role === 'primary' ? research.report_format : undefined;
-    const researchProgress = emptyResearchProgress();
-    const allowance = environment.researchAllowance;
-    if (research && allowance?.searches === 0) researchProgress.stop_reason = allowance.reason ?? 'budget';
-    if (research && environment.priorSearches) researchProgress.seen_queries.push(...environment.priorSearches);
-    const contextEvents: TaskContextEvent[] = [];
-    if (environment.features?.context) {
-      environment.context_events = contextEvents;
-      environment.task_evidence = () => [...evidence].filter(([id]) => citations.has(id))
-        .map(([id, content]) => ({ citation: citations.get(id)!, content }));
-    }
-    const localUsage = input.usage ?? emptyUsage();
+  /** Collect only declared, observed dependencies before allocating the prompt budget. */
+  private collectDependencies(input: WorkerInput, state: WorkerState) {
+    const { step, environment } = input;
+    const { citations, evidence } = state;
     if (step?.depends_on.some((id) => !Object.hasOwn(input.dependencies, id)))
       throw new Error("依赖任务尚未完成");
     const deliveredEvidence: Array<{ citation: unknown; content: string }> = [];
@@ -461,6 +425,16 @@ export class AgentRuntimeService {
         }
       }
     }
+    return { deliveredEvidence, userEvidence, results, handoffs };
+  }
+
+  private workerMessages(input: WorkerInput, state: WorkerState, contextEvents: TaskContextEvent[]): AgentMessage[] {
+    const { environment, step } = input;
+    const { request, researchAllowance: allowance } = environment;
+    const { citations, evidence } = state;
+    const research = environment.features?.research_writing && environment.research_brief;
+    const reportFormat = research && input.role === 'primary' ? research.report_format : undefined;
+    const { deliveredEvidence, userEvidence, results, handoffs } = this.collectDependencies(input, state);
     let dependencyEvidence = deliveredEvidence;
     let dependencyCatalog: TaskEvidenceReference[] | undefined;
     if (environment.features?.context && deliveredEvidence.length) {
@@ -502,35 +476,7 @@ export class AgentRuntimeService {
         : input.role === "researcher"
           ? "当前角色 Researcher：在授权范围检索和读取，返回有依据的步骤摘要；缺少资料时明确说明。"
           : "";
-    const enqueue = (event: string, data: Record<string, any>) => {
-      if (!signal.aborted)
-        environment.emit(event, {
-          ...data,
-          task_id: input.task_id,
-          agent_role: input.role,
-        });
-    };
-    const auditTool = (
-      callId: string,
-      name: string,
-      source: string,
-      status: string,
-      payload: Record<string, unknown>,
-    ) =>
-      this.audit.tool(
-        environment.run_id,
-        callId,
-        name,
-        source,
-        status,
-        { ...payload, task_id: input.task_id, agent_role: input.role },
-        step?.id,
-      );
-    let tools = this.tools.allowedTools(input);
-    if (researchProgress.stop_reason) tools = tools.filter(tool => !isResearchSearch(tool.function.name));
-    let expanded = false;
-    let invalid = 0;
-    const messages: AgentMessage[] = [
+    return [
       {
         role: "system",
         content:
@@ -569,6 +515,129 @@ export class AgentRuntimeService {
         }),
       },
     ];
+  }
+
+  private async validateWorkerResult(input: WorkerInput, state: WorkerState, result: AgentResult, proposedHandoff: unknown) {
+    const { step, environment: { request, context } } = input;
+    const { citations, readRegions } = state;
+    validateAgentResult(
+      result,
+      step ? ({ ...request, mode: "ask" } as DocumentAgentDto) : request,
+      new Set(citations.keys()),
+    );
+    const handoff =
+      step && result.kind === "answer"
+        ? validateWorkerHandoff(
+            proposedHandoff,
+            result.citation_ids,
+            state.observations,
+          )
+        : undefined;
+    if (result.kind === "edits")
+      for (const edit of result.edits) {
+        if (edit.target.kind === "selection") {
+          if (!state.selectionRead)
+            throw new Error("先用 selection=true 读取精确选区");
+          continue;
+        }
+        const regions = request.editor_snapshot.regions;
+        const targets =
+          edit.target.kind === "block_range"
+            ? regions
+                .slice(
+                  regions.findIndex(
+                    (r) => r.id === edit.target.first_region_id,
+                  ),
+                  regions.findIndex(
+                    (r) =>
+                      r.id ===
+                      (edit.target.last_region_id ??
+                        edit.target.first_region_id),
+                  ) + 1,
+                )
+                .map((r) => r.id)
+            : request.editor_snapshot.selection.region_ids;
+        if (targets.some((id) => !readRegions.has(id)))
+          throw new Error("必须先读取要修改的完整区域，再提交修改建议");
+      }
+    if (result.kind === "document" && result.category_id) {
+      const tree = await this.workspace.tree(context);
+      if (!tree.items.some((c) => c.category_id === result.category_id))
+        throw new Error("建议分类不存在");
+    }
+    return handoff;
+  }
+
+  async runWorker(input: WorkerInput): Promise<WorkerOutput> {
+    const { step } = input;
+    const environment: WorkerEnvironment = {
+      ...input.environment,
+      task_id: input.task_id,
+      agent_role: input.role,
+    };
+    input = { ...input, environment };
+    const { request, context, signal } = environment;
+    signal.throwIfAborted();
+    const expectedRole =
+      step?.capability === "read"
+        ? "reader"
+        : step?.capability === "search"
+          ? "researcher"
+          : "primary";
+    if (input.role !== expectedRole) throw new Error("任务角色与执行步骤不符");
+    const state: WorkerState = {
+      citations: new Map(),
+      evidence: new Map(),
+      observations: [],
+      readRegions: new Set(),
+      selectionRead: false,
+      wikiReads: [],
+      wikiChecks: [],
+      wikiFallbacks: [],
+    };
+    const { citations, evidence, readRegions } = state;
+    const research = environment.features?.research_writing && environment.research_brief;
+    const reportFormat = research && input.role === 'primary' ? research.report_format : undefined;
+    const researchProgress = emptyResearchProgress();
+    const allowance = environment.researchAllowance;
+    if (research && allowance?.searches === 0) researchProgress.stop_reason = allowance.reason ?? 'budget';
+    if (research && environment.priorSearches) researchProgress.seen_queries.push(...environment.priorSearches);
+    const contextEvents: TaskContextEvent[] = [];
+    if (environment.features?.context) {
+      environment.context_events = contextEvents;
+      environment.task_evidence = () => [...evidence].filter(([id]) => citations.has(id))
+        .map(([id, content]) => ({ citation: citations.get(id)!, content }));
+    }
+    const localUsage = input.usage ?? emptyUsage();
+    const messages = this.workerMessages(input, state, contextEvents);
+    const enqueue = (event: string, data: Record<string, any>) => {
+      if (!signal.aborted)
+        environment.emit(event, {
+          ...data,
+          task_id: input.task_id,
+          agent_role: input.role,
+        });
+    };
+    const auditTool = (
+      callId: string,
+      name: string,
+      source: string,
+      status: string,
+      payload: Record<string, unknown>,
+    ) =>
+      this.audit.tool(
+        environment.run_id,
+        callId,
+        name,
+        source,
+        status,
+        { ...payload, task_id: input.task_id, agent_role: input.role },
+        step?.id,
+      );
+    let tools = this.tools.allowedTools(input);
+    if (researchProgress.stop_reason) tools = tools.filter(tool => !isResearchSearch(tool.function.name));
+    let expanded = false;
+    let invalid = 0;
     let stepCalls = 0;
     const stepTurnLimit = Math.max(
       1,
@@ -674,7 +743,7 @@ export class AgentRuntimeService {
           throw new Error("工具参数与 schema 不符");
         if (research && isResearchSearch(name)) {
           researchSearchStart(researchProgress, name, args, research);
-          if (allowance && researchProgress.searches >= allowance.searches && allowance.searches < 3)
+          if (allowance && researchProgress.searches >= allowance.searches && allowance.searches < RESEARCH_LIMITS.searchesPerStep)
             researchProgress.stop_reason = 'budget';
           researchSearchAttempt = true;
         }
@@ -721,51 +790,7 @@ export class AgentRuntimeService {
         else if (name === "propose_new_document")
           result = { kind: "document", document_id: randomUUID(), ...args };
         if (result) {
-          validateAgentResult(
-            result,
-            step ? ({ ...request, mode: "ask" } as DocumentAgentDto) : request,
-            new Set(citations.keys()),
-          );
-          const handoff =
-            step && result.kind === "answer"
-              ? validateWorkerHandoff(
-                  args.handoff,
-                  result.citation_ids,
-                  state.observations,
-                )
-              : undefined;
-          if (result.kind === "edits")
-            for (const edit of result.edits) {
-              if (edit.target.kind === "selection") {
-                if (!state.selectionRead)
-                  throw new Error("先用 selection=true 读取精确选区");
-                continue;
-              }
-              const regions = request.editor_snapshot.regions;
-              const targets =
-                edit.target.kind === "block_range"
-                  ? regions
-                      .slice(
-                        regions.findIndex(
-                          (r) => r.id === edit.target.first_region_id,
-                        ),
-                        regions.findIndex(
-                          (r) =>
-                            r.id ===
-                            (edit.target.last_region_id ??
-                              edit.target.first_region_id),
-                        ) + 1,
-                      )
-                      .map((r) => r.id)
-                  : request.editor_snapshot.selection.region_ids;
-              if (targets.some((id) => !readRegions.has(id)))
-                throw new Error("必须先读取要修改的完整区域，再提交修改建议");
-            }
-          if (result.kind === "document" && result.category_id) {
-            const tree = await this.workspace.tree(context);
-            if (!tree.items.some((c) => c.category_id === result!.category_id))
-              throw new Error("建议分类不存在");
-          }
+          const handoff = await this.validateWorkerResult(input, state, result, args.handoff);
           await auditTool(auditId, name, "builtin", "success", {
             duration_ms: performance.now() - started,
             result_kind: result.kind,

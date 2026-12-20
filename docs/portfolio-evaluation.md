@@ -22,6 +22,8 @@ npm run eval:agent-regressions
 
 受控回归在 CI 执行。配置仓库密钥 `PORTFOLIO_LLM_API_KEY` 与变量 `PORTFOLIO_LLM_MODEL` 后，独立工作流可以手动触发，也会每周跑真实模型对照。工作流保留报告和人工复核表。
 
+执行编排保留在 `scripts/evaluate-agent-business.ts`，判分、基线检查与报告生成集中在 `scripts/agent-business-report.ts`，该文件已纳入评测实现哈希。固定回归可本地复跑，模型对照仍需独立配置。
+
 ## 验收
 
 - 本地计数器测试覆盖已有计数、独立配额、总额耗尽及无效计数。调整后的预算未执行真实供应商对照。

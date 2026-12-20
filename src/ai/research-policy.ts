@@ -2,21 +2,29 @@ import type { AgentSpan } from './agent-execution.js';
 import type { AgentUsage } from './agent-runtime.types.js';
 import type { ResearchReview } from './research-writing.js';
 
+export const RESEARCH_LIMITS = {
+  searchesPerStep: 3,
+  sectionTokens: 4000,
+  integrationTokens: 8000,
+  finalizationRequests: 6,
+  requestOverhead: 1024,
+} as const;
+
 export function researchAllowance(usage: AgentUsage, limits: {
   agentMaxTotalTokens: number; agentMaxOutputTokens: number; agentFinalizationTokens: number;
   agentMaxModelRequests: number;
 }, chapters: number, width: number, stop: boolean) {
-  const output = Math.max(4000, limits.agentMaxOutputTokens);
-  const reserve = Math.max(limits.agentFinalizationTokens, (chapters + 3) * output + (chapters ? 8000 : 0));
+  const output = Math.max(RESEARCH_LIMITS.sectionTokens, limits.agentMaxOutputTokens);
+  const reserve = Math.max(limits.agentFinalizationTokens, (chapters + 3) * output + (chapters ? RESEARCH_LIMITS.integrationTokens : 0));
   const available = limits.agentMaxTotalTokens - (usage.charged_tokens ?? 0) - (usage.reserved_tokens ?? 0) - reserve;
-  const calls = Math.min(limits.agentMaxModelRequests - usage.model_requests - 6,
-    Math.floor(available / (output + 1024)));
+  const calls = Math.min(limits.agentMaxModelRequests - usage.model_requests - RESEARCH_LIMITS.finalizationRequests,
+    Math.floor(available / (output + RESEARCH_LIMITS.requestOverhead)));
   // Each worker needs one further turn to return its handoff.
-  const searches = stop ? 0 : Math.max(0, Math.min(3, Math.floor(calls / Math.max(1, width)) - 1));
+  const searches = stop ? 0 : Math.max(0, Math.min(RESEARCH_LIMITS.searchesPerStep, Math.floor(calls / Math.max(1, width)) - 1));
   // With search disabled, let required reads and handoff use the ordinary budget.
   // A multi-chapter estimate can exceed the entire remaining task allowance.
   return { reserve: searches ? reserve : limits.agentFinalizationTokens,
-    searches, reason: stop ? 'user_stop' : searches < 3 ? 'budget' : undefined };
+    searches, reason: stop ? 'user_stop' : searches < RESEARCH_LIMITS.searchesPerStep ? 'budget' : undefined };
 }
 
 export function researchCosts(traces: AgentSpan[] = []) {

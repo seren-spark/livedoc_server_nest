@@ -1,7 +1,18 @@
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, rmdirSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { gradeBusinessCase } from '../scripts/agent-business-report.js';
 import { summarizePortfolio } from '../scripts/research-portfolio.js';
 import { reserveBusinessModelRequest } from '../scripts/agent-business-budget.js';
+
+test('a delivered portfolio document must satisfy every evidence and requirement criterion', () => {
+  const rubric = { requirements: [{ id: 'q1', criterion: '回答约束' }],
+    claims: [{ id: 'c1', criterion: '来源支持结论' }], sources: [] };
+  const grade = { requirements: { q1: true }, claims: { c1: true }, issues: [] };
+  expect(gradeBusinessCase(grade, rubric).model_grade.passed).toBe(true);
+  expect(gradeBusinessCase({ ...grade, claims: { c1: false } }, rubric).model_grade.passed).toBe(false);
+  expect(gradeBusinessCase({ ...grade, issues: ['超出资料范围'] }, rubric).model_grade.passed).toBe(false);
+  expect(() => gradeBusinessCase({ ...grade, claims: {} }, rubric)).toThrow();
+});
 
 test('charges unreported attempts once and separates judge cost from writing', () => {
   const portfolio_rubric = { requirements: [], claims: [], sources: [] };

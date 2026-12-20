@@ -47,6 +47,8 @@ export function preservesClaims(answer: string, preserved: TrackedClaim[], verif
     if (found < 0 || answer.indexOf(claim.text, found + 1) !== -1) return false;
     const prefix = answer.slice(0, found).trimEnd();
     if (prefix && !/[。！？.!?；;]$/u.test(prefix)) return false;
+    const suffix = answer.slice(found + claim.text.length).trimStart();
+    if (suffix && !/[。！？.!?；;]$/u.test(claim.text) && !/^[。！？.!?；;]/u.test(suffix)) return false;
     if (verified) {
       const matches = verified.filter(item => item.text === claim.text);
       if (matches.length !== 1 || !claim.sourceIds.every(id => matches[0]!.sourceIds.includes(id))) return false;

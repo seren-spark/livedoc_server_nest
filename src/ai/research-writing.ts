@@ -1,3 +1,4 @@
+import { RESEARCH_LIMITS } from './research-policy.js';
 import { enforceComparison, type ComparisonCell } from './research-comparison.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -49,7 +50,7 @@ export const emptyResearchProgress = (): ResearchProgress => ({ searches: 0, con
 export const isResearchSearch = (name: string) => ['search_knowledge_base', 'search_web', 'personal_tavily_search'].includes(name) || name.startsWith('mcp__') && /search/iu.test(name);
 export const contentHash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export function researchSearchStart(progress: ResearchProgress, name: string, args: any, brief: ResearchBrief) {
-  if (progress.stop_reason || progress.searches >= 3) throw new Error('本研究步骤已停止搜索，请提交已知发现与缺口');
+  if (progress.stop_reason || progress.searches >= RESEARCH_LIMITS.searchesPerStep) throw new Error('本研究步骤已停止搜索，请提交已知发现与缺口');
   if (!brief.questions.some(q => q.id === args.question_id) || typeof args.gap_reason !== 'string' || !args.gap_reason.trim())
     throw new Error('搜索必须关联有效question_id并说明gap_reason');
   const key = contentHash([name, String(args.query ?? '').trim().toLocaleLowerCase().replace(/\s+/gu, ' '), Boolean(args.original_only)]);
@@ -69,7 +70,7 @@ export function researchSearchEnd(progress: ResearchProgress, observations: Arra
   }
   progress.consecutive_empty = added ? 0 : progress.consecutive_empty + 1;
   if (progress.consecutive_empty >= 2) progress.stop_reason = 'no_new_evidence';
-  else if (progress.searches >= 3) progress.stop_reason = 'search_limit';
+  else if (progress.searches >= RESEARCH_LIMITS.searchesPerStep) progress.stop_reason = 'search_limit';
   return added;
 }
 

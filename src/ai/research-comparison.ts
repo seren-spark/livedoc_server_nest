@@ -4,7 +4,11 @@ import type { WorkerOutput } from './agent-runtime.types.js';
 
 export function comparisonAxes(inputs: Record<string, string>) {
   const list = (text = '') => [...new Set(text.split(/[，,、；;\r\n]+/u).map(x => x.trim()).filter(Boolean))];
-  return { options: list(inputs.options), dimensions: list(inputs.dimensions) };
+  const options = list(inputs.options);
+  const dimensions = list(inputs.dimensions);
+  const ambiguous = [options, dimensions].some(axis =>
+    new Set(axis.map(label)).size !== axis.length || axis.some(item => !label(item)));
+  return { options, dimensions, ambiguous };
 }
 
 export type ComparisonCell = { option: string; dimension: string; evidence: string[];
@@ -25,11 +29,23 @@ function tables(text: string) {
   return result;
 }
 
+export function resolveCellState(text: string, sourceCount: number): ComparisonCell['state'] {
+  if (!text) return 'missing';
+  if (/^(资料不足|未提供|数据缺失|暂无资料|证据不足)[。.]?$/u.test(text)) return 'insufficient';
+  const affirmative = text.replace(/(?:无|不存在|未发现|没有|已消除|未见|不再有)(?:任何|明显)?(?:冲突|分歧|口径不一致?)/gu, '');
+  const conflict = /冲突|分歧|口径不一/u.test(affirmative);
+  if (sourceCount < (conflict ? 2 : 1)) return 'uncited';
+  return conflict ? 'conflict' : 'cited';
+}
+
 // Structural checks only. The independent verifier still judges factual support.
 export function checkComparison(inputs: Record<string, string>, candidate: WorkerOutput, review: ResearchReview) {
   const result = candidate.result;
   if (result.kind !== 'document' && result.kind !== 'answer') return review;
-  const { options, dimensions } = comparisonAxes(inputs);
+  const { options, dimensions, ambiguous } = comparisonAxes(inputs);
+  if (ambiguous) return { ...review, deliverable: false, completeness: 'partial' as const, recovery: {
+    action: 'clarify' as const, instruction: '请区分方案和维度名称', question: '请提供去除空格及大小写差异后仍可区分的名称。',
+  } };
   const grid = tables(result.kind === 'document' ? result.markdown : result.answer);
   const ids = new Set(result.citation_ids);
   const summaries = new Set(candidate.citations.filter(c => c.evidence_kind === 'search_summary' ||
@@ -51,9 +67,7 @@ export function checkComparison(inputs: Record<string, string>, candidate: Worke
     const evidence = [...new Set([...value.matchAll(/\[([^\]\n]+)\]/gu)].map(m => m[1]!)
       .filter(id => ids.has(id) && observed.has(id) && sources.has(id)))];
     const plain = value.replace(/\[[^\]]+\]/gu, '').replace(/[*_~\s]/gu, '');
-    const conflict = /冲突|分歧|口径不一/u.test(plain);
-    const state = !plain ? 'missing' : /^(资料不足|未提供|数据缺失|暂无资料|证据不足)[。.]?$/u.test(plain)
-      ? 'insufficient' : new Set(evidence.map(id => sources.get(id))).size < (conflict ? 2 : 1) ? 'uncited' : conflict ? 'conflict' : 'cited';
+    const state = resolveCellState(plain, new Set(evidence.map(id => sources.get(id))).size);
     cells.push({ option, dimension, state, evidence });
   }
   const partial = cells.some(cell => cell.state !== 'cited');

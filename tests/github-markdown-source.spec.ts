@@ -1,5 +1,16 @@
 import { describe, expect, jest, test } from '@jest/globals';
-import { GithubAccessUnconfirmed, GithubMarkdownClient, GithubSourceUnavailable, githubDocumentId, parseGithubSources, syncSourcePool } from '../src/documents/github-markdown-source.js';
+import { readGithubBatch, GithubRateLimited, GithubAccessUnconfirmed, GithubMarkdownClient, GithubSourceUnavailable, githubDocumentId, parseGithubSources, syncSourcePool } from '../src/documents/github-markdown-source.js';
+
+test.each([true, false])('permission denial dominates network failures regardless of arrival order: %s', async first => {
+  const denied = new GithubSourceUnavailable();
+  const errors = [new Error('timeout'), new GithubRateLimited(), new GithubAccessUnconfirmed()];
+  for (const other of errors) {
+    const immediate = first ? denied : other;
+    const delayed = first ? other : denied;
+    const pending = Promise.resolve().then(() => { throw delayed; });
+    await expect(readGithubBatch([Promise.reject(immediate), pending])).rejects.toBe(denied);
+  }
+});
 
 const source = {
   id: 'test', owner: 'livedoc-test', repo: 'fixtures', ref: 'work/docs', user_id: 'alice', space_id: 'space_a',

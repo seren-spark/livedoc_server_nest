@@ -43,7 +43,12 @@ jobs:
       - run: npm run eval:agent-capacity
       - run: npm run eval:agent-business -- --enhancements
       - run: npm run validate:research-portfolio
-      - run: npm test -- --runTestsByPath tests/github-markdown-source.spec.ts tests/research-policy.spec.ts tests/research-comparison.spec.ts tests/research-report-revision.spec.ts tests/research-writing.spec.ts --silent
+      - name: Check source failure ordering, Markdown integrity and report revisions
+        run: >
+          npm test -- --runTestsByPath tests/github-markdown-source.spec.ts
+          tests/research-policy.spec.ts tests/research-comparison.spec.ts
+          tests/research-report-revision.spec.ts tests/research-writing.spec.ts
+          tests/research-artifacts.spec.ts --silent
       - run: npm run eval:research-writing -- --research-recovery-v2 --case research-report-revision,research-recovery-two,research-recovery-stalled,research-recovery-budget,research-recheck
       - run: npm run eval:agent-regressions
       - uses: actions/upload-artifact@v4

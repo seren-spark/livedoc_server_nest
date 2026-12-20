@@ -1,4 +1,4 @@
-import { checkComparison } from '../src/ai/research-comparison.js';
+import { checkComparison, comparisonAxes, resolveCellState } from '../src/ai/research-comparison.js';
 import type { WorkerOutput } from '../src/ai/agent-runtime.types.js';
 import { stopResearchSupplement, type ResearchReview } from '../src/ai/research-writing.js';
 
@@ -11,6 +11,13 @@ function check(markdown: string, coverage = review) {
     evidence: [['a', '原文'], ['b', '另一条']],
   } as WorkerOutput, coverage);
 }
+test('reject ambiguous labels and distinguish negated conflicts', () => {
+  expect(comparisonAxes({ options: 'A、a', dimensions: '成本' }).ambiguous).toBe(true);
+  expect(comparisonAxes({ options: '甲、乙', dimensions: '**延迟**、延 迟' }).ambiguous).toBe(true);
+  for (const text of ['无冲突，10ms', '不存在分歧', '未发现冲突', '已消除冲突'])
+    expect(resolveCellState(text, 1)).toBe('cited');
+  expect(resolveCellState('无冲突，但成本有分歧', 1)).toBe('uncited');
+});
 const table = '|维度|甲|乙|\n|---|---|---|\n|性能|快[a]|口径冲突[a][b]|\n';
 test('reports an explicit gap, but requires missing and unsupported cells to be repaired', () => {
   expect(check(table + '|成本|资料不足|低[a]|')).toMatchObject({ deliverable: true, completeness: 'partial' });

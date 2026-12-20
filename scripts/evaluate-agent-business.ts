@@ -8,10 +8,10 @@ import { execFileSync } from 'node:child_process';
 import { parse } from 'dotenv';
 import mysql from 'mysql2/promise';
 import { reserveBusinessModelRequest } from './agent-business-budget.js';
-import { createAgentBlindReview, summarizeAgentQuality, validateAgentGrade } from './agent-quality.js';
+import { gradeBusinessCase, writeBusinessReport } from './agent-business-report.js';
 import type { DocumentAgentDto } from '../src/ai/document-agent.dto.js';
 import { compareSavedReportRevision } from './research-report-revision-evaluation.js';
-import { portfolioSourceContent, summarizePortfolio, validatePortfolioGrade, type ResearchPortfolioRubric } from './research-portfolio.js';
+import { portfolioSourceContent, type ResearchPortfolioRubric } from './research-portfolio.js';
 
 interface BusinessCase {
   id: string; group: string; scenario: string; query: string; required: string[]; real: boolean; deep_thinking?: boolean; allow_web?: boolean;
@@ -319,7 +319,7 @@ async function evaluate() {
   const implementationFiles = [
     'scripts/evaluate-agent-business.ts', 'scripts/agent-business-model.ts', 'scripts/research-business-model.ts',
     'scripts/research-report-revision-evaluation.ts', 'scripts/agent-business-budget.ts',
-    'scripts/agent-quality.ts', 'scripts/research-portfolio.ts', 'package-lock.json',
+    'scripts/agent-business-report.ts', 'scripts/agent-quality.ts', 'scripts/research-portfolio.ts', 'package-lock.json',
     ...readdirSync(resolve(root, 'src'), { recursive: true }).map(String).filter((file) => file.endsWith('.ts'))
       .map((file) => `src/${file.replaceAll('\\', '/')}`),
   ].sort();
@@ -1428,16 +1428,7 @@ async function evaluate() {
           row.judge_usage = judge.usage;
           row.judge_response = judge.message.content;
           const grade = JSON.parse(judge.message.content);
-          if (item.portfolio) {
-            const checked = validatePortfolioGrade(grade, item.portfolio);
-            row.portfolio_grade = checked;
-            const completeness = Object.values(checked.requirements).every(Boolean);
-            const evidence = Object.values(checked.claims).every(Boolean);
-            const valid = completeness && evidence && !checked.issues.length;
-            row.model_grade = { passed: valid, criteria: { correctness: evidence, completeness,
-              evidence_support: evidence, constraints: !checked.issues.length }, issues: checked.issues.length
-                ? checked.issues : valid ? [] : ['至少一项必答要求或证据检查失败'] };
-          } else row.model_grade = validateAgentGrade(grade);
+          Object.assign(row, gradeBusinessCase(grade, item.portfolio));
           row.semantic_status = row.model_grade.passed ? 'pass' : 'fail';
           row.status = row.semantic_status;
         }
@@ -1491,56 +1482,7 @@ async function evaluate() {
       background_wiki_capture: false, document_memory_extraction: false,
       capacity_protocol: capacity ? capacityProtocol : undefined,
       summary: Object.fromEntries(['pass', 'fail', 'blocked', 'not_run'].map((status) => [status, rows.filter((row) => row.status === status).length])), rows };
-    if (args.includes('--baseline')) {
-      try {
-        const baseline = JSON.parse(readFileSync(resolve(root, option('--baseline')!), 'utf8'));
-        assert.equal(baseline.dataset_hash, report.dataset_hash, 'Baseline uses a different dataset');
-        assert.equal(baseline.mode, report.mode, 'Baseline uses a different execution mode');
-        assert.equal(baseline.suite ?? 'business', report.suite, 'Baseline uses a different suite');
-        assert.equal(baseline.rubric_version, report.rubric_version, 'Baseline uses a different grading rubric');
-        report.comparison = rows.map((row) => ({ case_id: row.case_id,
-          before: baseline.rows.find((old: any) => old.case_id === row.case_id)?.status ?? 'not_run', after: row.status }));
-      } catch (error) { report.comparison_error = String(error); process.exitCode = 1; }
-    }
-    const attempts = rows.flatMap((row) => row.attempts ?? []);
-    const times = rows.filter((row) => Number.isFinite(row.duration_ms)).map((row) => row.duration_ms).sort((a, b) => a - b);
-    const taskTokens = attempts.reduce((sum, attempt) => sum + (attempt.budget?.prompt_tokens ?? 0) + (attempt.budget?.completion_tokens ?? 0), 0);
-    const judgeTokens = rows.reduce((sum, row) => sum + (row.judge_usage?.prompt_tokens ?? 0) + (row.judge_usage?.completion_tokens ?? 0), 0);
-    const tokens = taskTokens + judgeTokens;
-    const groupRate = (group: string) => {
-      const subset = rows.filter((row) => row.group === group);
-      return subset.length ? subset.filter((row) => row.status === 'pass').length / subset.length : null;
-    };
-    report.metrics = {
-      ...(portfolio ? { portfolio: summarizePortfolio(rows) } : {}),
-      ...(research ? { research: {
-        coverage_rate: (() => { const items = rows.flatMap(row => row.research?.coverage?.items ?? []); return items.length ? items.filter(i => i.status === 'covered').length / items.length : null; })(),
-        declared_gap_count: rows.flatMap(row => row.research?.coverage?.items ?? []).filter(i => i.gap_declared).length,
-        unhandled_requirement_count: rows.flatMap(row => row.research?.coverage?.items ?? []).filter(i => i.status !== 'covered' && !i.gap_declared).length,
-        fact_verified_tasks: rows.filter(row => row.attempts?.at(-1)?.verification?.passed).length,
-      } } : {}),
-      task_success_rate: rows.filter((row) => row.status === 'pass').length / rows.length,
-      tokens_including_failures: tokens,
-      task_tokens: taskTokens, judge_tokens: judgeTokens,
-      charged_tokens_including_estimates: attempts.reduce((sum, attempt) => sum + (attempt.budget?.charged_tokens ?? 0), 0),
-      estimated_requests: attempts.reduce((sum, attempt) => sum + (attempt.budget?.estimated_requests ?? 0), 0),
-      constraint_task_success_rate: enhancements ? null : groupRate('memory'),
-      writing_preference_task_success_rate: enhancements ? groupRate('memory') : null,
-      skill_task_success_rate: enhancements ? groupRate('skills') : null,
-      long_context_task_success_rate: enhancements ? groupRate('context') : null,
-      cited_answer_task_success_rate: groupRate('knowledge'),
-      recovery_task_success_rate: groupRate('recovery'),
-      tokens_per_successful_task: report.summary.pass ? tokens / report.summary.pass : null,
-      p95_task_ms: times.length ? times[Math.ceil(times.length * 0.95) - 1] : null,
-      by_group: Object.fromEntries([...new Set(rows.map((row) => row.group))].map((group) => {
-        const subset = rows.filter((row) => row.group === group);
-        return [group, { total: subset.length, passed: subset.filter((row) => row.status === 'pass').length }];
-      })),
-    };
-    report.quality = summarizeAgentQuality(report);
-    writeFileSync(resolve(out, 'report.json'), JSON.stringify(report, null, 2));
-    writeFileSync(resolve(out, 'human-review.json'), JSON.stringify(real ? createAgentBlindReview(report) : [], null, 2));
-    console.log(JSON.stringify({ report: resolve(out, 'report.json'), summary: report.summary, model_requests: report.model_requests }));
-    if (rows.some((row) => row.status !== 'pass')) process.exitCode = 1;
+    writeBusinessReport(report, { out, portfolio, research, enhancements, real,
+      baselinePath: args.includes('--baseline') ? resolve(root, option('--baseline')!) : undefined });
   }
 }

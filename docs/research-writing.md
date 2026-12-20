@@ -2,7 +2,8 @@
 
 - [技术方案对比报告演示](./technical-comparison-demo.md)
 - [真实写作对照与失败回归](./portfolio-evaluation.md)
-- [GitHub Markdown 只读知识源](./github-markdown-sync.md)
+- [GitHub Markdown 只读知识源、索引恢复与撤权清理](./github-markdown-sync.md)
+- [知识库页面查询与轮询](./knowledge-polling.md)
 
 ## 使用
 

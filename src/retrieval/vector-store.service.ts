@@ -356,6 +356,22 @@ export class VectorStoreService implements OnModuleInit {
     }
   }
 
+  /** A delayed withdrawal must never remove a later re-import. */
+  async deleteThroughVersion(docId: string, version: number): Promise<void> {
+    if (this.config.vectorStore === 'qdrant') {
+      await this.qdrant.delete(this.config.qdrantCollection, {
+        wait: true,
+        filter: { must: [
+          { key: 'doc_id', match: { value: docId } },
+          { key: 'document_version', range: { lte: version } },
+        ] },
+      });
+      return;
+    }
+    for (const [id, { payload }] of this.points)
+      if (payload.doc_id === docId && payload.document_version <= version) this.points.delete(id);
+  }
+
   async deleteDocument(docId: string): Promise<void> {
     if (this.config.vectorStore === "qdrant") {
       await this.qdrant.delete(this.config.qdrantCollection, {

@@ -20,6 +20,7 @@ import { DocumentAgentService } from '../src/ai/document-agent.service.js';
 import { DocumentImportsService } from '../src/document-imports/document-imports.service.js';
 import { IndexWorkerService } from '../src/indexing/index-worker.service.js';
 import { IndexJobsService } from '../src/indexing/index-jobs.service.js';
+import { drainGithubCleanup } from '../src/documents/github-source-cleanup.js';
 import { VectorStoreService } from '../src/retrieval/vector-store.service.js';
 import { DocumentCatalog } from '../src/database/document-catalog.js';
 import { toIndexRequest } from '../src/documents/document.types.js';
@@ -234,7 +235,8 @@ suite("LangGraph through real MySQL and HTTP", () => {
       const documents = app.get(DocumentsService);
       const agent = app.get(DocumentAgentService);
       const wiki = app.get(WikiService);
-      const connector = new GithubMarkdownSyncService(db, app.get(IndexJobsService));
+      const vectors = app.get(VectorStoreService);
+      const connector = new GithubMarkdownSyncService(db, app.get(IndexJobsService), vectors);
       const sha = 'a'.repeat(40), nextSha = 'b'.repeat(40);
       const content = 'Beacon 回档窗口为 72 小时。';
       const snapshot = jest.spyOn(GithubMarkdownClient.prototype, 'snapshot')
@@ -247,6 +249,7 @@ suite("LangGraph through real MySQL and HTTP", () => {
       const removed = initial.files.find(file => file.path === 'removed.md')!;
       const first = await documents.getAccessible(enrolled.doc_id, aliceContext);
       await worker.runOnce('portfolio-github', first.latest_index_job_id!);
+      const originalBatch = (await documents.require(first.doc_id)).active_index_batch!;
       const readScope = { private: true, team: false, public: false, document_ids: [first.doc_id] };
       const search = () => api.post('/knowledge/search').set('Authorization', `Bearer ${alice}`)
         .send({ query: 'Beacon 回档窗口', scope: readScope, expand_query: false }).expect(200);
@@ -258,6 +261,38 @@ suite("LangGraph through real MySQL and HTTP", () => {
       await connector.syncForUser(source.id, aliceContext);
       expect(read).toHaveBeenCalledTimes(2);
       expect((await documents.require(first.doc_id)).document_version).toBe(1);
+
+      // A failed index can be retried without re-downloading or bumping the source version.
+      const broken = await documents.require(removed.doc_id);
+      const failIndex = async (jobId: string | null) => {
+        await db.query(`UPDATE index_jobs SET status='failed',dedupe_key=NULL,
+          updated_at=UTC_TIMESTAMP(6) WHERE job_id=?`, [jobId]);
+        await db.query("UPDATE knowledge_documents SET index_status='failed' WHERE doc_id=?", [broken.doc_id]);
+      };
+      const sweep = async (ageJobs: boolean) => {
+        if (ageJobs) await db.query(`UPDATE index_jobs SET updated_at=TIMESTAMPADD(MINUTE,-5,UTC_TIMESTAMP(6))
+          WHERE doc_id=?`, [broken.doc_id]);
+        connector.onApplicationBootstrap();
+        await connector.onModuleDestroy();
+        return documents.require(broken.doc_id);
+      };
+      await failIndex(broken.latest_index_job_id);
+      expect((await sweep(false)).index_status).toBe('failed');
+      const repaired = await sweep(true);
+      expect((await documents.require(first.doc_id)).latest_index_job_id).toBe(first.latest_index_job_id);
+      expect(repaired.index_status).toBe('queued');
+      expect(repaired.latest_index_job_id).not.toBe(broken.latest_index_job_id);
+      expect(repaired.document_version).toBe(broken.document_version);
+      await connector.syncForUser(source.id, aliceContext);
+      expect((await documents.require(broken.doc_id)).latest_index_job_id).toBe(repaired.latest_index_job_id);
+      await failIndex(repaired.latest_index_job_id);
+      const second = await sweep(true);
+      expect(second.index_status).toBe('queued');
+      await failIndex(second.latest_index_job_id);
+      expect((await sweep(true)).index_status).toBe('failed');
+      await connector.syncForUser(source.id, aliceContext);
+      expect((await documents.require(broken.doc_id)).index_status).toBe('queued');
+      expect(read).toHaveBeenCalledTimes(2);
 
       const citation = { id: 'from-github', title: first.title, kind: 'document' as const, doc_id: first.doc_id, version: 1 };
       const wikiId = `wiki_${randomUUID()}`;
@@ -290,7 +325,7 @@ suite("LangGraph through real MySQL and HTTP", () => {
       expect((await connector.syncForUser(source.id, aliceContext)).state).toBe('ready');
       expect((await documents.getAccessible(first.doc_id, aliceContext)).document_version).toBe(4);
       process.env.GITHUB_MARKDOWN_SOURCES = JSON.stringify([{ ...source, user_id: otherContext.user_id }]);
-      const reassigned = new GithubMarkdownSyncService(db, app.get(IndexJobsService));
+      const reassigned = new GithubMarkdownSyncService(db, app.get(IndexJobsService), vectors);
       snapshot.mockClear();
       expect(await reassigned.syncForUser(source.id, otherContext)).toMatchObject({ state: 'suspended', files: [] });
       expect(snapshot).not.toHaveBeenCalled();
@@ -300,10 +335,37 @@ suite("LangGraph through real MySQL and HTTP", () => {
       const revoked = await connector.syncForUser(source.id, aliceContext);
       expect((await stored())[0]!.content).toBe('');
       expect(revoked).toMatchObject({ state: 'revoked', files: [] });
+      const jobs = await db.query<{content:string}>(
+        "SELECT JSON_UNQUOTE(JSON_EXTRACT(request_payload,'$.content')) AS content FROM index_jobs WHERE doc_id=?", [first.doc_id]);
+      expect(jobs.length).toBeGreaterThan(0);
+      expect(jobs.every(job => job.content === '')).toBe(true);
+      expect(await vectors.countBatch(first.doc_id, originalBatch)).toBeGreaterThan(0);
+      const warn = jest.fn();
+      const cleanup = jest.spyOn(vectors, 'deleteThroughVersion').mockRejectedValue(new Error('offline'));
+      await drainGithubCleanup(db, vectors, warn);
+      expect(warn).toHaveBeenCalled();
+      cleanup.mockRestore();
       await api.get(`/documents/${first.doc_id}`).set('Authorization', `Bearer ${alice}`).expect(404);
       await expect(agent.validateGraphSources([{ ...citation, version: 2 }], [], aliceContext)).rejects.toMatchObject({ status: 404 });
       await expect(wiki.validateProofs(proof, aliceContext)).rejects.toMatchObject({ status: 404 });
       expect((await search()).body.citations).toEqual([]);
+
+      // Re-authorize and publish a newer batch before the old cleanup retries.
+      snapshot.mockResolvedValue({ revision: nextSha, files: [{ path: 'guide.md', sha: nextSha }] });
+      expect((await connector.syncForUser(source.id, aliceContext)).state).toBe('ready');
+      const restored = await documents.require(first.doc_id);
+      // Isolate the outbox from the worker's independent batch pruning.
+      const maintenance = jest.spyOn(worker, 'reconcileOnce').mockResolvedValueOnce(undefined);
+      await worker.runOnce('portfolio-reimport', restored.latest_index_job_id!);
+      maintenance.mockRestore();
+      expect(await vectors.countBatch(first.doc_id, originalBatch)).toBeGreaterThan(0);
+      const newBatch = (await documents.require(first.doc_id)).active_index_batch!;
+      await db.query('UPDATE github_source_cleanup SET next_attempt=UTC_TIMESTAMP(6) WHERE doc_id=?', [first.doc_id]);
+      await drainGithubCleanup(db, vectors, warn);
+      expect(await vectors.countBatch(first.doc_id, originalBatch)).toBe(0);
+      expect(await vectors.countBatch(first.doc_id, newBatch)).toBeGreaterThan(0);
+      expect(await db.query('SELECT doc_id FROM github_source_cleanup WHERE doc_id=?', [first.doc_id])).toEqual([]);
+      expect((await search()).body.citations).toEqual([expect.objectContaining({ doc_id: first.doc_id })]);
     } finally {
       if (env.sources === undefined) delete process.env.GITHUB_MARKDOWN_SOURCES;
       else process.env.GITHUB_MARKDOWN_SOURCES = env.sources;

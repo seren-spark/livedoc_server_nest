@@ -1,3 +1,4 @@
+import { RESEARCH_LIMITS } from './research-policy.js';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { AgentExecutionError } from './agent-execution.js';
@@ -6,6 +7,7 @@ import type { AgentMessage, AgentResult, ExecutionPlan } from './document-agent.
 import type { DocumentAgentDto } from './document-agent.dto.js';
 import type { WorkerOutput } from './agent-runtime.types.js';
 import type { WritingSkillSnapshot } from './writing-skills.types.js';
+import { parseMarkdown } from '../retrieval/markdown-structure.js';
 import { textBlocks } from './research-report-revision.js';
 import type { VerificationReport } from './evidence-verification.service.js';
 import type { RecoveryDecision } from './evidence-verification.service.js';
@@ -43,10 +45,30 @@ export function repairBlock(markdown: string, report?: VerificationReport) {
   if (!failed.length) return;
   const blocks = textBlocks(markdown);
   if (blocks.length < 2) return;
-  return blocks.find(block => failed.every(({ location }) => location.field === 'markdown' &&
+  const paragraphs = parseMarkdown(markdown).children?.filter(node => node.type === 'paragraph') ?? [];
+  return blocks.find(block => paragraphs.some(node => node.position?.start.offset === block.start &&
+    node.position.end.offset === block.end) && failed.every(({ location }) => location.field === 'markdown' &&
     block.start <= location.start && block.end >= location.end) &&
     !markdown.slice(block.start, block.end).includes('|') &&
     !markdown.slice(markdown.lastIndexOf('\n', block.start - 1) + 1, block.start).trim());
+}
+
+// Identical surrounding bytes can still be reinterpreted by Markdown (e.g. an
+// unclosed fence). Compare the parsed document outside the one permitted node.
+export function replaceParagraph(markdown: string, block: { start: number; end: number }, replacement: string) {
+  const text = replacement.trim();
+  const fragment = parseMarkdown(text).children ?? [];
+  const before = parseMarkdown(markdown).children ?? [];
+  const index = before.findIndex(node => node.type === 'paragraph' &&
+    node.position?.start.offset === block.start && node.position.end.offset === block.end);
+  if (index < 0 || fragment.length !== 1 || fragment[0]?.type !== 'paragraph' || /[\r\n|]/u.test(text))
+    throw new Error('局部修复超出目标段落');
+  const result = markdown.slice(0, block.start) + text + markdown.slice(block.end);
+  before[index] = fragment[0];
+  const structural = (nodes: unknown) => JSON.stringify(nodes, (key, value) => key === 'position' ? undefined : value);
+  if (structural(before) !== structural(parseMarkdown(result).children))
+    throw new Error('局部修复改变了文档结构');
+  return result;
 }
 
 export class ResearchWritingService {
@@ -103,9 +125,7 @@ export class ResearchWritingService {
       const revised = validateAgentResult(parseModelJson(response.content ?? ''), request, new Set(candidate.citations.map(c => c.id)));
       preserveTarget(original, revised);
       if (block && original.kind === 'document' && revised.kind === 'document') {
-        if (/[\r\n|]/u.test(revised.markdown.trim()) || /^\s*(?:#|>|[-+*] |\d+[.)] )/u.test(revised.markdown))
-          throw new Error('局部修复超出目标段落');
-        revised.markdown = original.markdown.slice(0, block.start) + revised.markdown.trim() + original.markdown.slice(block.end);
+        revised.markdown = replaceParagraph(original.markdown, block, revised.markdown);
         revised.title = original.title;
         revised.citation_ids = [...new Set([...original.citation_ids, ...revised.citation_ids])]
           .filter(id => revised.markdown.includes(`[${id}]`) || !original.markdown.includes(`[${id}]`));
@@ -139,7 +159,7 @@ export class ResearchWritingService {
         const result = await turn(json('research_section', withResearchReportGuidance(RESEARCH_PROMPTS.section, brief.report_format), { brief, section,
           evidence: evidence.map(e => ({ ...e, content: e.content })),
           notes,
-        }), this.options('writer', 'research_section', 4000, promptVersion));
+        }), this.options('writer', 'research_section', RESEARCH_LIMITS.sectionTokens, promptVersion));
         chapter = { ...artifactSchema.parse(parseModelJson(result.content ?? '')), title: section.title };
         if (chapter.citation_ids.some((id: string) => !available.has(id))) throw new Error('章节引用未交付的证据');
         signal.throwIfAborted(); await save(key, chapter);
@@ -148,7 +168,7 @@ export class ResearchWritingService {
       chapters.push(chapter);
     }
     const result = await turn(json('research_integrate', withResearchReportGuidance(RESEARCH_PROMPTS.integrate, brief.report_format),
-      { brief, chapters, candidate: candidate.result }), this.options('writer', 'research_integrate', 8000, promptVersion));
+      { brief, chapters, candidate: candidate.result }), this.options('writer', 'research_integrate', RESEARCH_LIMITS.integrationTokens, promptVersion));
     const value = parseModelJson(result.content ?? '');
     let revised: AgentResult;
     if (candidate.result.kind === 'document') {

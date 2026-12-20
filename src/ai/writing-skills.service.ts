@@ -219,7 +219,8 @@ export class WritingSkillsService {
         throw new BadRequestException(`请选择有效的${label}`);
     }
     if (skill.skill_id === 'builtin-technical-comparison') {
-      const { options, dimensions } = comparisonAxes(inputs);
+      const { options, dimensions, ambiguous } = comparisonAxes(inputs);
+      if (ambiguous) throw new BadRequestException('方案或维度名称不能仅以大小写、空格或加粗格式区分');
       if (options.length < 2 || !dimensions.length || options.length * dimensions.length > 100)
         throw new BadRequestException('请用顿号或逗号分隔至少两个方案及对比维度，最多对比 100 个单元格');
     }

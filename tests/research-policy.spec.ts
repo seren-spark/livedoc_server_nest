@@ -3,7 +3,7 @@ import type { AgentSpan } from '../src/ai/agent-execution.js';
 import type { ResearchReview } from '../src/ai/research-writing.js';
 import { recoveryPolicy, researchAllowance, researchCosts, supplementGain } from '../src/ai/research-policy.js';
 import { verifiedDependencies, claimImpact, preservesClaims, type ReportTarget } from '../src/ai/research-report-tracking.js';
-import { repairBlock } from '../src/ai/research-writing.service.js';
+import { repairBlock, replaceParagraph } from '../src/ai/research-writing.service.js';
 import type { VerificationClaim, VerificationReport } from '../src/ai/evidence-verification.service.js';
 
 const limits = { agentMaxTotalTokens: 120000, agentFinalizationTokens: 8192, agentMaxOutputTokens: 4000, agentMaxModelRequests: 30 };
@@ -52,6 +52,16 @@ test('map only exact verified statements, isolate changes and retain the unrelat
   expect(preservesClaims('负责人陈青。负责人陈青。', scope.preserved)).toBe(false);
   expect(preservesClaims('负责人陈青。', scope.preserved, scope.preserved)).toBe(true);
   expect(preservesClaims('负责人陈青。', scope.preserved, [{ ...scope.preserved[0]!, sourceIds: ['a'] }])).toBe(false);
+});
+test('protects both ends of claims and rejects changes to Markdown block structure', () => {
+  const claims = [{ id: 'c', text: '回滚窗口为48小时', sourceIds: ['a'] }];
+  expect(preservesClaims('回滚窗口为48小时的说法已撤销。', claims, claims)).toBe(false);
+  expect(preservesClaims('回滚窗口为48小时。', claims, claims)).toBe(true);
+  const tail = '\n\n## 限制\n\n|a|b|\n|---|---|\n|1|2|\n\n~~~js\ncode\n~~~';
+  const block = { start: 0, end: 2 };
+  for (const bad of ['~~~text', '```', '---', '- list', '# title', '> quote', '[a]: /docs'])
+    expect(() => replaceParagraph('错误' + tail, block, bad)).toThrow();
+  expect(replaceParagraph('错误' + tail, block, '已**更正**')).toBe('已**更正**' + tail);
 });
 test('select one faulty paragraph, never guess across two blocks', () => {
   const text = '原结论。\n\n问题结论。';

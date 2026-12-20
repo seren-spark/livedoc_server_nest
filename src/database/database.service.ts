@@ -9,6 +9,7 @@ import { WIKI_SCHEMA } from './wiki-schema.js';
 import { AGENT_GRAPH_COLUMNS, AGENT_GRAPH_SCHEMA } from './agent-graph-schema.js';
 import { WRITING_SKILLS_SCHEMA } from '../ai/writing-skills.schema.js';
 import { WRITING_PREFERENCES_SCHEMA } from '../ai/writing-preferences.schema.js';
+import { redactGithubJobs } from '../documents/github-source-cleanup.js';
 import { GITHUB_SOURCE_SCHEMA } from './github-source-schema.js';
 
 @Injectable()
@@ -498,6 +499,15 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     );
     if (!alreadyApplied) {
       await this.query(CONVERSATION_TURN_SCOPE_BACKFILL);
+      await this.transaction(async manager => {
+        // Backfill only withdrawn files. Suspended sources may be restored.
+        await manager.query(`INSERT IGNORE INTO github_source_cleanup(doc_id,through_version,next_attempt)
+          SELECT f.doc_id,d.document_version,UTC_TIMESTAMP(6) FROM github_source_files f
+          JOIN knowledge_documents d ON f.doc_id=d.doc_id
+          JOIN github_source_sync s ON s.source_id=f.source_id
+          WHERE f.active=FALSE AND d.deleted_at IS NOT NULL AND d.content='' AND s.state<>'suspended'`);
+        await redactGithubJobs(manager);
+      });
       await this.query(
         'INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)',
         [CURRENT_SCHEMA_VERSION, new Date()],

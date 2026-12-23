@@ -98,6 +98,7 @@ npm run eval:research-writing -- --research-recovery-v2 --out evals/results/rese
 
 | 改造主题 | 当前状态 |
 | --- | --- |
+| [技术方案选型的初稿反证审查](technical-comparison-demo.md#初稿反证审查) | 覆盖审查中识别反例，按原文依据和补查预算处理 |
 | [研究任务控制、预算与失败恢复](research-task-controls.md) | 已接入图执行、研究明细和暂停恢复入口，固定响应验收通过 |
 | [P0 研究闭环与真实模型验证](research-recovery-change.md) | 闭环已实现，受控对照已通过，真实模型验证待完成 |
 | [P1 多页证据筛选和摘要](research-web-navigation-change.md) | 已实现并通过受控验收 |

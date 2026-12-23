@@ -6,7 +6,6 @@ import {
   contentHash,
   stalledResearchQuestions,
   type ResearchBrief,
-  type ResearchReview,
 } from '../research-writing.js';
 import { RESEARCH_BATCH_CHARS, type State, type StoredResearchReview } from './graph-state.js';
 import { candidateEvidence } from './candidate-evidence.js';
@@ -14,6 +13,7 @@ import { type GraphRuntime } from './graph-runtime.js';
 
 import { supplementGain } from '../research-policy.js';
 import { checkComparison } from '../research-comparison.js';
+import { planChallenge } from '../research-challenges.js';
 
 type Dependencies = Pick<
   GraphRuntime,
@@ -140,11 +140,14 @@ export function createDeliveryNodes(dependencies: Dependencies) {
         const dependencies = await completed(state);
         const previous =
           state.researchReview
-            ? await repo.artifact<ResearchReview>(id, state.researchReview)
+            ? await repo.artifact<StoredResearchReview>(id, state.researchReview)
             : undefined;
         const stalled = stalledResearchQuestions(state.researchSupplements ?? [], dependencies);
+        const comparison = researchSkill?.skill.skill_id === 'builtin-technical-comparison';
+        const challengeSelection = comparison && researchSkill.skill.revision === 2 && state.candidateVersion === 0 &&
+          (result.result.kind === 'document' || result.result.kind === 'answer');
         const eligibleQuestionIds =
-          recoveryV2 &&
+          (recoveryV2 || challengeSelection) &&
           !supplementBlock(
             state,
             researchChapterCount(request, researchSkill!, brief, result.result),
@@ -181,13 +184,19 @@ export function createDeliveryNodes(dependencies: Dependencies) {
                 previous: previous?.candidate_version === state.candidateVersion ? undefined : previous,
               }
             : undefined,
+          challengeSelection,
         );
-        const checked = researchSkill?.skill.skill_id === 'builtin-technical-comparison'
+        const checked = comparison
           ? checkComparison(researchSkill.inputs, result, report) : report;
+        const history = previous?.challenges && previous.candidate_version < state.candidateVersion ? previous : undefined;
+        const hasSources = Boolean(request.knowledge_scope || request.allow_web || request.references.length);
         await saveResearchReview(reportKey, {
-          ...checked,
+          ...planChallenge(checked, canResearch && hasSources && eligibleQuestionIds.length > 0, recoveryV2 ? eligibleQuestionIds : undefined),
+          ...(history ? { challenges: history.challenges } : {}),
           gain: supplementGain(previous, checked),
           source_keys: [
+            // Earlier review excerpts remain subject to the original sources' access checks.
+            ...(history?.challenges?.length ? history.source_keys : []),
             state.primary,
             ...Object.values(
               activeStepOutputs(

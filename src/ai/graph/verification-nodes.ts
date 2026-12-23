@@ -158,9 +158,18 @@ export function createVerificationNodes(dependencies: Dependencies) {
           throw error;
         });
       let researchReview: string | undefined;
+      let challengeOnly = false;
       let researchQuestionIds: string[] = [];
       if (research && state.researchReview) {
         let coverage = await repo.artifact<StoredResearchReview>(id, state.researchReview);
+        const selected = coverage.candidate_version === 0 && coverage.challenges?.find(c => c.suggestion !== 'observe');
+        if (selected && !report.passed) {
+          // A failed factual check owns the correction. Do not pass a speculative query into the writer.
+          coverage = { ...coverage, deliverable: true, recovery: { action: 'none', instruction: '' },
+            challenges: coverage.challenges?.map(c => ({ ...c, suggestion: 'observe' })) };
+          researchReview = state.researchReview + ':fact-priority';
+          await saveResearchReview(researchReview, coverage);
+        }
         const wantsResearch =
           report.recovery.action === 'research' || (report.passed && coverage.recovery.action === 'research');
         if (!recoveryV2 && wantsResearch && run.control?.research_mode === 'stop_search') {
@@ -204,7 +213,7 @@ export function createVerificationNodes(dependencies: Dependencies) {
             if (!targets.length) {
               coverage = { ...coverage, ...stopResearchSupplement(coverage) };
             } else {
-              const instruction =
+              const instruction = selected && selected.suggestion === 'research' ? coverage.recovery.instruction :
                 brief.questions
                   .filter((question) => targets.includes(question.id))
                   .map(
@@ -232,6 +241,7 @@ export function createVerificationNodes(dependencies: Dependencies) {
           }
         }
         if (report.passed && !coverage.deliverable) {
+          challengeOnly = Boolean(selected && selected.suggestion === coverage.recovery.action);
           report.passed = false;
           report.recovery = {
             action: coverage.recovery.action === 'none' ? 'repair' : coverage.recovery.action,
@@ -244,6 +254,7 @@ export function createVerificationNodes(dependencies: Dependencies) {
       }
       const result = {
         ...report,
+        ...(challengeOnly ? { challenge_only: true as const } : {}),
         ...(researchReview ? { research_review_key: researchReview } : {}),
         ...(researchQuestionIds.length ? { research_question_ids: researchQuestionIds } : {}),
       };
@@ -252,6 +263,22 @@ export function createVerificationNodes(dependencies: Dependencies) {
     }),
     recover_candidate: wrap('recover_candidate', async (state: State) => {
       const report = await repo.artifact<StoredVerification>(id, state.verification);
+      // A stop can arrive between checkpoints. Only an optional search on an already verified draft may be skipped.
+      if (report.challenge_only && report.recovery.action === 'research' && run.control?.research_mode === 'stop_search') {
+        const coverage = await repo.artifact<StoredResearchReview>(id, state.researchReview);
+        const stopped = stopResearchSupplement(coverage);
+        if (stopped.deliverable) {
+          const reviewKey = state.researchReview + ':user-stop';
+          await saveResearchReview(reviewKey, { ...coverage, ...stopped });
+          const key = state.verification + ':user-stop';
+          const verified: StoredVerification = {
+            candidate_version: report.candidate_version, claims: report.claims, passed: true, research_review_key: reviewKey,
+            recovery: { action: 'none', step_ids: [], claim_ids: [], instruction: '' },
+          };
+          await repo.saveArtifact(id, generation, key, verified);
+          return publishVerification(key, verified);
+        }
+      }
       if (state.correctionCount >= correctionLimit)
         throw new AgentExecutionError(
           'AGENT_REVIEW_FAILED',

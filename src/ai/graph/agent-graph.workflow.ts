@@ -119,6 +119,7 @@ export class AgentGraphWorkflow {
           const supplement = recoveringSupplement(state);
           if (supplement) return new Send('execute_step', { ...state, stepId: supplement.step_id });
           const report = await repo.artifact<VerificationReport>(id, state.verification);
+          if (report.passed) return 'deliver';
           return afterRecovery(report.recovery.action, research, state.steps.length > 0);
         });
     } else builder.addEdge('review_candidate', 'deliver');

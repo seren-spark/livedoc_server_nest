@@ -10,6 +10,7 @@ export const RESEARCH_BATCH_CHARS = 2400;
 export const SUPPLEMENT_TURNS = 4;
 export type StoredResearchReview = ResearchReview & { gain?: Gain; source_keys: string[] };
 export type StoredVerification = VerificationReport & {
+  challenge_only?: true;
   research_review_key?: string;
   research_question_ids?: string[];
 };

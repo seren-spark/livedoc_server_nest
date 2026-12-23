@@ -3,6 +3,14 @@ export const RESEARCH_PROMPT_VERSION = 'research-writing-1';
 export const RESEARCH_RECOVERY_PROMPT_VERSION = 'research-writing-2';
 export const RESEARCH_WEB_SUMMARY_VERSION = 'research-web-summary-2';
 export const RESEARCH_REPORT_FORMAT_VERSION = 'research-report-format-1';
+export const COMPARISON_CHALLENGE_VERSION = 'comparison-challenge-1';
+export const COMPARISON_CHALLENGE_PROMPT =
+  '完成以上常规审核后，再站在反方审视选型建议。另在根对象返回 challenges 数组，无实质质疑返回 []。' +
+  '按影响从高到低最多三项，每个问题最多一项。仅关注可能改变用户选型的隐含前提、反例、选择性引用或过度泛化。' +
+  '每项为 {question_id,claim,check,source}。claim 从对应已覆盖问题的 locations 内逐字摘录建议（4至240字）；' +
+  'check 是一个具体、可检索的反证问题（最多240字），须符合原问题、比较维度和授权范围。' +
+  '已有相反原文时 source 为 {id,quote}，使用 evidence 的原文 ID 和连续逐字引文（6至300字），排除搜索摘要。' +
+  '只有待验证假设时 source 为 null。不要强行挑刺，已讨论的限制无需重复。质疑不能当作事实，不得据此改变原 items 或 recovery。';
 export const RESEARCH_REPORT_FORMATS = ['comparison', 'overview', 'checklist', 'custom'] as const;
 export type ResearchReportFormat = typeof RESEARCH_REPORT_FORMATS[number];
 

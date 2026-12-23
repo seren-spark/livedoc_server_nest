@@ -1,4 +1,6 @@
 import { RESEARCH_LIMITS } from './research-policy.js';
+import { validateChallenges } from './research-challenges.js';
+import { COMPARISON_CHALLENGE_PROMPT, COMPARISON_CHALLENGE_VERSION } from './research-prompts.js';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { AgentExecutionError } from './agent-execution.js';
@@ -89,13 +91,14 @@ export class ResearchWritingService {
     return validateBrief({ ...value, report_format: selected.data ?? inferred.data ?? 'overview' });
   }
   async review(brief: ResearchBrief, candidate: WorkerOutput, dependencies: Record<string, WorkerOutput>, version: number,
-    canResearch: boolean, turn: ResearchTurn, feedback?: RecoveryFeedback): Promise<ResearchReview> {
+    canResearch: boolean, turn: ResearchTurn, feedback?: RecoveryFeedback, challengeSelection = false): Promise<ResearchReview> {
     try {
       const coveragePrompt = feedback ? RESEARCH_RECOVERY_COVERAGE : RESEARCH_PROMPTS.coverage;
       const coverageVersion = feedback ? RESEARCH_RECOVERY_PROMPT_VERSION : RESEARCH_PROMPT_VERSION;
       const prompt = brief.report_format ? withResearchReportGuidance(coveragePrompt, brief.report_format) +
         '检查文稿是否满足上述组织要求。结构实质影响阅读或违反用户明确要求时选择 repair，无需要求固定标题。' : coveragePrompt;
-      const response = await turn(json('research_coverage', prompt, {
+      const promptVersion = brief.report_format ? `${coverageVersion}+${RESEARCH_REPORT_FORMAT_VERSION}` : coverageVersion;
+      const response = await turn(json('research_coverage', challengeSelection ? prompt + COMPARISON_CHALLENGE_PROMPT : prompt, {
         brief, candidate: candidate.result, candidate_version: version, can_research: canResearch,
         evidence: candidate.evidence.map(([id, content]) => ({ id, content })),
         research_notes: Object.fromEntries(Object.entries(dependencies).map(([id, output]) => [id, output.research_notes ?? output.handoff])),
@@ -105,21 +108,28 @@ export class ResearchWritingService {
             .map(({ question_id, status, reason, gap_declared }) => ({ question_id, status, reason, gap_declared })),
         } } : {}),
       }), this.options('coverage', 'research_coverage', 4000,
-        brief.report_format ? `${coverageVersion}+${RESEARCH_REPORT_FORMAT_VERSION}` : coverageVersion));
-      return validateResearchReview(parseModelJson(response.content ?? ''), brief, candidate.result, version, candidate.citations.map(c => c.id), Boolean(feedback));
+        challengeSelection ? `${promptVersion}+${COMPARISON_CHALLENGE_VERSION}` : promptVersion));
+      const value = parseModelJson(response.content ?? '');
+      const { challenges, ...coverage } = value;
+      const report = validateResearchReview(challengeSelection ? coverage : value, brief, candidate.result, version,
+        candidate.citations.map(c => c.id), Boolean(feedback));
+      if (challengeSelection && Array.isArray(challenges)) report.challenges = validateChallenges(challenges, report, candidate);
+      return report;
     } catch (error) { this.unavailable(error); }
   }
   async repair(request: DocumentAgentDto, brief: ResearchBrief, candidate: WorkerOutput, report: unknown, turn: ResearchTurn): Promise<AgentResult> {
     try {
       const original = candidate.result;
-      const audit = report as { evidence?: VerificationReport; coverage?: ResearchReview } | undefined;
+      const audit = report as { evidence?: VerificationReport & { challenge_only?: true }; coverage?: ResearchReview } | undefined;
       const block = original.kind === 'document' && audit?.coverage?.deliverable
         ? repairBlock(original.markdown, audit.evidence) : undefined;
       const scoped = original.kind === 'document' && block
         ? { ...original, markdown: original.markdown.slice(block.start, block.end) } : original;
       const instruction = block ? '仅返回修正后的当前段落，markdown 不含标题、换行、表格或其他章节。' : '';
       const response = await turn(json('research_repair', withResearchReportGuidance(RESEARCH_PROMPTS.repair, brief.report_format) + instruction, {
-        query: request.query, brief, candidate: scoped, quality_report: report,
+        query: request.query, brief, candidate: scoped,
+        quality_report: audit?.coverage?.challenges
+          ? { ...audit, coverage: { ...audit.coverage, challenges: undefined } } : report,
         evidence: candidate.evidence.map(([id, content]) => ({ id, content })),
       }), this.options('writer', 'research_repair', 6000, brief.report_format ? RESEARCH_REPORT_FORMAT_VERSION : undefined));
       const revised = validateAgentResult(parseModelJson(response.content ?? ''), request, new Set(candidate.citations.map(c => c.id)));
@@ -131,7 +141,7 @@ export class ResearchWritingService {
           .filter(id => revised.markdown.includes(`[${id}]`) || !original.markdown.includes(`[${id}]`));
         validateAgentResult(revised, request, new Set(candidate.citations.map(c => c.id)));
       }
-      if (isDeepStrictEqual(original, revised)) throw new Error('修订未改变未通过的候选');
+      if (isDeepStrictEqual(original, revised) && !audit?.evidence?.challenge_only) throw new Error('修订未改变未通过的候选');
       return revised;
     } catch (error) { this.unavailable(error); }
   }

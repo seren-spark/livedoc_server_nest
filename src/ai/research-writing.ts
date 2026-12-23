@@ -1,5 +1,6 @@
 import { RESEARCH_LIMITS } from './research-policy.js';
 import { enforceComparison, type ComparisonCell } from './research-comparison.js';
+import type { ComparisonChallenge } from './research-challenges.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { AgentResult, AgentCitation } from './document-agent.types.js';
@@ -84,7 +85,12 @@ export const coverageSchema = z.object({ candidate_version: z.number().int().non
 const recoveryCoverageSchema = coverageSchema.extend({
   recovery: coverageSchema.shape.recovery.extend({ question_ids: z.array(id).min(1).max(20).optional() }),
 });
-export type ResearchReview = z.infer<typeof recoveryCoverageSchema> & { comparison?: ComparisonCell[]; deliverable: boolean; completeness: 'complete' | 'partial' };
+export type ResearchReview = z.infer<typeof recoveryCoverageSchema> & {
+  comparison?: ComparisonCell[];
+  challenges?: ComparisonChallenge[];
+  deliverable: boolean;
+  completeness: 'complete' | 'partial';
+};
 
 export interface ResearchSupplement {
   step_id: string;

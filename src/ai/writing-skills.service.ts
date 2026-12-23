@@ -72,9 +72,9 @@ export const BUILTIN_WRITING_SKILLS: readonly WritingSkill[] = [
     acceptance: ['逐项回答用户的必答问题，不能只有标题。', '关键结论与附近引用对应，不扩大证据的条件与范围。', '缺少案例、指标或来源存在冲突时明确说明，不编造。'],
   },
   {
-    skill_id: 'builtin-technical-comparison', revision: 1, builtin: true, enabled: true, workflow: 'research_writing',
+    skill_id: 'builtin-technical-comparison', revision: 2, builtin: true, enabled: true, workflow: 'research_writing',
     name: '技术方案对比报告',
-    description: '对照候选方案的适用条件和取舍，生成可逐项核对依据的比较报告。',
+    description: '逐项核对方案依据，检查可能改变选型建议的反例和适用条件。',
     parameters: [
       { name: 'options', label: '候选方案', required: true },
       { name: 'dimensions', label: '对比维度', required: true },

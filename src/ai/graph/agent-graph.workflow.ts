@@ -43,7 +43,7 @@ export class AgentGraphWorkflow {
     private readonly auth: AuthService,
   ) {}
 
-  async build(run: GraphRun, context: AccessContext, signal: AbortSignal) {
+  async build(run: GraphRun, context: AccessContext, signal: AbortSignal, deadline?: number) {
     const runtime = await createGraphRuntime(
       {
         verifier: this.verification,
@@ -60,6 +60,7 @@ export class AgentGraphWorkflow {
       run,
       context,
       signal,
+      deadline,
     );
     const { repo, id, generation, v2, research, recoveringSupplement, flush } = runtime;
     const planning = createPlanningNodes(runtime);

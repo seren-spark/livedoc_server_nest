@@ -141,6 +141,8 @@ export function stalledResearchQuestions(supplements: ResearchSupplement[], comp
     if (!output) continue;
     const previous = new Set(prior_evidence);
     for (const questionId of question_ids) {
+      // Questions deferred by the budget have not yet had a chance to find evidence.
+      if (output.searched_questions && !output.searched_questions.includes(questionId)) continue;
       if (researchEvidenceKeys(output, questionId).some(key => !previous.has(key))) stalled.delete(questionId);
       else stalled.add(questionId);
     }

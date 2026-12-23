@@ -746,6 +746,33 @@ describe("isolated document agent runtime", () => {
     expect(h.llm.agentTurn).not.toHaveBeenCalled();
   });
 
+  test('question limits block an unfunded query before retrieval and expose only the total allowance on progress', async () => {
+    const h = harness();
+    h.input.role = 'researcher'; h.input.step!.capability = 'search';
+    const env = h.input.environment;
+    env.researchManaged = true;
+    env.features = { research_writing: true };
+    env.researchAllowance = { reserve: 100, searches: 1, reason: 'budget', searchUntil: Date.now() + 60000,
+      questions: [{ question_id: 'q2', searches: 1 }] };
+    env.research_brief = { goal: '研究', audience: '', deliverable: '文章', constraints: [], unknowns: [], preferred_sources: [],
+      questions: ['q1','q2'].map(id => ({ id, text: id, section_ids: ['s1'] })),
+      sections: [{ id: 's1', title: '原理', question_ids: ['q1', 'q2'] }] };
+    env.request.knowledge_scope = { private: true, public: false, team: false, document_ids: [] };
+    h.retrieval.searchWithTrace.mockResolvedValue({ citations: [{ citation_id: 'chunk1', doc_id: 'source', title: '资料', document_version: 1, content: 'fact' }] });
+    const progress: any[] = [];
+    env.emit = (event, data) => { if (event === 'research_progress') progress.push(data); };
+    h.llm.agentTurn
+      .mockResolvedValueOnce(call('search_knowledge_base', { query: 'q1', question_id: 'q1', gap_reason: '初查' }))
+      .mockResolvedValueOnce(call('search_knowledge_base', { query: 'q2', question_id: 'q2', gap_reason: '核实' }))
+      .mockResolvedValueOnce(call('finish_answer', { answer: '事实已整理', citation_ids: ['kb-chunk1'],
+        research_notes: [{ question_id: 'q2', findings: [{ statement: '事实', evidence_ids: ['kb-chunk1'] }], missing: [], conflicts: [] }] }));
+    const output = await h.runtime.runWorker(h.input);
+    expect(h.retrieval.searchWithTrace).toHaveBeenCalledTimes(1);
+    expect(output.searched_questions).toEqual(['q2']);
+    expect(progress.at(-1)).toMatchObject({ searches: 1, search_limit: 1, stop_reason: 'budget' });
+    expect(progress.at(-1)).not.toHaveProperty('questions');
+  });
+
   test('research writing allows three searches and intervening reads but still submits a bounded handoff', async () => {
     const h = harness();
     h.input.role = 'researcher'; h.input.step!.capability = 'search';

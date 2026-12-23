@@ -59,6 +59,7 @@ export function preservesClaims(answer: string, preserved: TrackedClaim[], verif
 }
 
 export interface ReportTarget {
+  watch_attempts?: number;
   claims?: TrackedClaim[];
   gap: ReportGap;
   sources: { id: string; version: number }[];

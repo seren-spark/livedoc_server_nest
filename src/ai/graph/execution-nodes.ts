@@ -241,7 +241,8 @@ export function createExecutionNodes(dependencies: Dependencies) {
         const previous = new Set(supplement?.prior_evidence ?? origin?.prior_evidence ?? []);
         const hasNewEvidence = (question?: string) =>
           researchEvidenceKeys(result, question).some((value) => !previous.has(value));
-        const questions = round.question_ids.map((question_id) => ({
+        const checked = round.question_ids.filter(q => !result.searched_questions || result.searched_questions.includes(q));
+        const questions = checked.map((question_id) => ({
           question_id,
           new_evidence: hasNewEvidence(question_id),
         }));

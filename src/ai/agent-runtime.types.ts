@@ -61,7 +61,8 @@ export interface WorkerEnvironment {
       limit: number,
     ) => Promise<void>;
   };
-  researchAllowance?: { reserve: number; searches: number; reason?: string };
+  researchAllowance?: { reserve: number; searches: number; reason?: string; searchUntil?: number;
+    questions?: Array<{ question_id: string; searches: number }> };
   priorSearches?: string[];
   researchManaged?: boolean;
   modelProgress?: boolean;
@@ -110,6 +111,7 @@ export interface WorkerInput {
 export interface WorkerOutput {
   research_notes?: ResearchNote[];
   research_progress?: ResearchProgress;
+  searched_questions?: string[];
   web_snapshots?: Array<[string, WebSourceSnapshot]>;
   result: AgentResult;
   handoff?: WorkerHandoff;

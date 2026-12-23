@@ -15,9 +15,10 @@ import type { EvidenceVerificationService } from '../evidence-verification.servi
 import { activeStepOutputs } from '../step-versions.js';
 import type { ResearchWritingService } from '../research-writing.service.js';
 import { researchAllowance } from '../research-policy.js';
+import { adaptiveAllowance, allocateQuestions, QUESTION_BUDGET_VERSION, turnEstimate } from '../research-budget.js';
 import { RESEARCH_EXECUTION, coordinateReservations } from '../research-execution.js';
 import { researchChapterCount } from '../research-writing.service.js';
-import { focusResearchBrief, type ResearchBrief } from '../research-writing.js';
+import { focusResearchBrief, stalledResearchQuestions, type ResearchBrief } from '../research-writing.js';
 import type { WritingSkillSnapshot } from '../writing-skills.types.js';
 import { RESEARCH_RECOVERY_POLICY } from './graph-policy.js';
 import { RESEARCH_REPORT_FORMAT_VERSION } from '../research-prompts.js';
@@ -47,6 +48,7 @@ export async function createGraphRuntime(
   run: GraphRun,
   context: AccessContext,
   signal: AbortSignal,
+  deadline = Date.now() + run.payload.limits.total_seconds * 1000 - run.active_ms,
 ) {
   const { repo, settings, documentAgent, supervisor, config, auth, runtime } = services;
   const generation = run.execution_generation,
@@ -55,6 +57,7 @@ export async function createGraphRuntime(
   const v2 = run.graph_version === 'v2';
   const research = v2 && run.payload.policy?.research_writing === true;
   const incremental = research && run.payload.policy.execution?.version === RESEARCH_EXECUTION.version;
+  const adaptive = research && run.payload.policy.budget_version === QUESTION_BUDGET_VERSION;
   const reportFormatting =
     research && run.payload.policy.report_format_version === RESEARCH_REPORT_FORMAT_VERSION;
   const recoveryV2 = research && run.payload.policy.version === RESEARCH_RECOVERY_POLICY.version;
@@ -186,6 +189,9 @@ export async function createGraphRuntime(
     const currentAudit = pendingReview ? auditCalls : 0;
     const finalRequests = rootTurns + auditCalls + chapters + Number(chapters > 0);
     const paidResearchRequests = SUPPLEMENT_TURNS + supervisorTurns + otherWorkerTurns;
+    if (adaptive && deadline - Date.now() < turnEstimate(run.payload.traces).ms *
+      (paidResearchRequests + rootTurns + Math.ceil(chapters / RESEARCH_EXECUTION.chapters) +
+        Math.ceil(verificationCalls / RESEARCH_EXECUTION.verification) + 1)) return 'budget';
     const requestReserve = Math.max(6, finalRequests);
     const outputTokens = config.agentMaxOutputTokens;
     const finalTokens = Math.max(
@@ -248,12 +254,35 @@ export async function createGraphRuntime(
       const brief = await repo.artifact<ResearchBrief>(id, state.researchBrief);
       const supplement = step && state.researchSupplements?.find((item) => item.step_id === step.id);
       const width = step && state.decision?.action === 'dispatch' ? state.decision.task_ids.length : 1;
-      env.researchAllowance = researchAllowance(budget, config, researchChapterCount(request, researchSkill!, brief),
-        width, run.control?.research_mode === 'stop_search');
+      const chapters = researchChapterCount(request, researchSkill!, brief);
+      const baseAllowance = researchAllowance(budget, config, chapters, width, run.control?.research_mode === 'stop_search');
+      env.researchAllowance = baseAllowance;
+      if (adaptive) {
+        const { searchWindowMs, ...allowed } = adaptiveAllowance(baseAllowance, config, {
+          remainingTokens: config.agentMaxTotalTokens - (budget.charged_tokens ?? 0) - (budget.reserved_tokens ?? 0),
+          remainingMs: deadline - Date.now(), chapters, width, turns: stepTurnLimit, estimate: turnEstimate(run.payload.traces),
+        });
+        env.researchAllowance = { ...allowed, searchUntil: Date.now() + searchWindowMs };
+        const origin = step && state.researchSupplementOrigins?.[step.id];
+        if (step && (origin || supplement) && allowed.searches) {
+          const review = state.researchReview ? await repo.artifact<StoredResearchReview>(id, state.researchReview) : undefined;
+          const history = state.researchSupplements ?? [];
+          const stalled = stalledResearchQuestions(history, dependencies);
+          const gained = new Set(history.flatMap(h => dependencies[h.step_id]?.searched_questions ?? []));
+          const challenge = review?.challenges?.find(c => c.suggestion === 'research' && c.outcome?.status === 'researching');
+          const targets = supplement?.question_ids ?? (challenge ? [challenge.question_id] : brief.questions.map(q => q.id));
+          const questions = allocateQuestions({ brief, targets, review, outputs: Object.values(dependencies),
+            stalled, gained, factual: origin?.trigger === 'verification', searches: allowed.searches });
+          env.researchAllowance.questions = questions;
+          if (!questions.length) env.researchAllowance = { searches: 0, reserve: config.agentFinalizationTokens, searchUntil: 0,
+            reason: targets.every(id => stalled.has(id)) ? 'no_new_evidence' : 'questions_addressed' };
+        }
+      }
       if (supplement || !step || state.researchSupplementOrigins?.[step.id]) {
         env.priorSearches = [...new Set(Object.values(dependencies).flatMap(d => d.research_progress?.seen_queries ?? []))];
       }
-      emit('research_budget', { task_id: step?.id ?? 'primary', ...env.researchAllowance });
+      const { searches, reserve, reason } = env.researchAllowance;
+      emit('research_budget', { task_id: step?.id ?? 'primary', searches, reserve, reason });
       env.research_brief = supplement ? focusResearchBrief(brief, supplement.question_ids) : brief;
     }
     env.knowledge_snapshot = b.knowledge_snapshot;

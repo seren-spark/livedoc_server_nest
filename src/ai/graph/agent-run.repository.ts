@@ -14,7 +14,7 @@ import type { DocumentAgentDto } from "../document-agent.dto.js";
 import type { AgentRunRecord } from "../agent-audit.service.js";
 import { emptyUsage, type AgentUsage } from "../agent-runtime.types.js";
 import { AgentExecutionError } from "../agent-execution.js";
-import { graphFingerprint, V2_POLICY, RESEARCH_INCREMENTAL_POLICY, RESEARCH_RECOVERY_INCREMENTAL_POLICY } from './graph-policy.js';
+import { graphFingerprint, V2_POLICY, RESEARCH_ADAPTIVE_POLICY, RESEARCH_RECOVERY_ADAPTIVE_POLICY } from './graph-policy.js';
 import type { WritingSkillSnapshot } from '../writing-skills.types.js';
 
 // Apply at both boundaries. Existing event rows predate the separation of progress and source material.
@@ -181,7 +181,7 @@ export class AgentRunRepository {
               : identity.local_id);
       const version = this.config.agentGraphVersion;
       const policy = version !== 'v2' ? undefined : skill?.skill.workflow === 'research_writing'
-        ? this.config.agentResearchRecoveryV2 ? RESEARCH_RECOVERY_INCREMENTAL_POLICY : RESEARCH_INCREMENTAL_POLICY
+        ? this.config.agentResearchRecoveryV2 ? RESEARCH_RECOVERY_ADAPTIVE_POLICY : RESEARCH_ADAPTIVE_POLICY
         : V2_POLICY;
       const payload = {
         identity,

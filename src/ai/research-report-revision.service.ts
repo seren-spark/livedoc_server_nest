@@ -266,7 +266,10 @@ export class ResearchReportRevisionService {
         row.state === 'retry' ||
         (row.state === 'ready' && document.document_version !== row.report_version)
       ) {
-        updates.push({ ...info, state: this.config.reportWatchSeconds ? 'checking' : 'paused' });
+        const waiting = this.config.reportWatchSeconds && !row.lease_id && !changed.has(targetId) &&
+          row.state === 'retry' && row.report_version === document.document_version && target.watch_attempts;
+        updates.push({ ...info, state: this.config.reportWatchSeconds ? 'checking' : 'paused',
+          ...(waiting ? { retry_attempt: target.watch_attempts } : {}) });
       } else if (row.state === 'ready' && row.candidate && row.revision_id) {
         const revision = json<Revision>(row.candidate);
         if (
@@ -287,7 +290,8 @@ export class ResearchReportRevisionService {
     await this.document(id, context);
     if (!this.config.reportWatchSeconds) throw new ConflictException('后台检查已关闭');
     await this.db.query(
-      `UPDATE research_report_targets t SET state='retry',next_check=UTC_TIMESTAMP(6),revision_id=NULL
+      `UPDATE research_report_targets t SET state='retry',next_check=UTC_TIMESTAMP(6),revision_id=NULL,
+        payload=JSON_REMOVE(payload,'$.watch_attempts')
       WHERE doc_id=? AND target_id=? AND lease_id IS NULL AND (state IN ('review','failed')
         OR (state='ready' AND NOT EXISTS (SELECT 1 FROM research_report_revisions r WHERE r.revision_id=t.revision_id)))`,
       [id, targetId],
@@ -344,7 +348,8 @@ export class ResearchReportRevisionService {
     if (input.source_ids.includes(id)) throw new BadRequestException('请选择报告以外的新增资料');
     const result = await this.generate(document, report, gap, target.text, input.source_ids, context);
     if (!result) throw new UnprocessableEntityException('没有可采纳的修订');
-    return result;
+    await this.db.transaction(manager => result.persist(manager));
+    return result.preview;
   }
 
   async refreshParagraph(
@@ -429,11 +434,16 @@ export class ResearchReportRevisionService {
         ...(watch ? { target_id: watch.targetId, changes } : {}),
         elapsed_ms: Date.now() - started,
       };
-      await this.db.query(
-        'INSERT INTO research_report_revisions(revision_id,doc_id,question_id,base_version,payload) VALUES(?,?,?,?,?)',
-        [revisionId, id, gap.id, document.document_version, JSON.stringify(revision)],
-      );
-      return preview(revision, revisionId, document.document_version);
+      // A background check publishes the revision and target in the same fenced transaction.
+      return {
+        preview: preview(revision, revisionId, document.document_version),
+        persist: async (manager: EntityManager) => {
+          await manager.query(
+            'INSERT INTO research_report_revisions(revision_id,doc_id,question_id,base_version,payload) VALUES(?,?,?,?,?)',
+            [revisionId, id, gap.id, document.document_version, JSON.stringify(revision)],
+          );
+        },
+      };
     } catch (error) {
       if (error instanceof HttpException) throw error;
       throw new ServiceUnavailableException('报告修订暂时无法完成，请稍后重试');

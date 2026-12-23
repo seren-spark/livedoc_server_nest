@@ -339,7 +339,7 @@ export class AgentGraphService implements OnModuleDestroy {
         output_target: run.payload.output_target,
         graph: true,
       });
-      const { graph, flush } = await this.workflow.build(run, context, signal);
+      const { graph, flush } = await this.workflow.build(run, context, signal, started + remaining);
       const config = {
         configurable: { thread_id: id },
         control,

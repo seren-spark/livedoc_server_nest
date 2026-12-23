@@ -102,10 +102,10 @@ npm run eval:research-writing -- --research-recovery-v2 --out evals/results/rese
 | --- | --- |
 | [研究任务并发与增量生成](research-incremental-execution.md) | 新建任务按依赖复用章节，并行核验，研究明细按请求合并查询与校验 |
 | [技术方案选型的初稿反证审查](technical-comparison-demo.md#初稿反证审查) | 记录质疑处理结果和证据，研究进度与授权明细分离 |
-| [研究任务控制、预算与失败恢复](research-task-controls.md) | 已接入图执行、研究明细和暂停恢复入口，固定响应验收通过 |
+| [研究任务控制、预算与失败恢复](research-task-controls.md) | 新任务动态估算检索额度，按证据缺口分配补查次数，旧任务按原策略恢复 |
 | [P0 研究闭环与真实模型验证](research-recovery-change.md) | 闭环已实现，受控对照已通过，真实模型验证待完成 |
 | [P1 多页证据筛选和摘要](research-web-navigation-change.md) | 已实现并通过受控验收 |
 | [P2 调研报告结构](research-report-structure-change.md) | 已实现并通过受控验收 |
 | [P3 实时执行进度与补查时间线](research-supplement-visibility-change.md) | 已实现并通过受控验收 |
 | [已保存研究报告的局部修订](research-report-revision-change.md) | 已实现并通过同报告受控对照 |
-| [知识变更感知与研究报告自动更新](research-source-updates.md) | 按引用检查受影响段落，核验后由用户确认采纳 |
+| [知识变更感知与研究报告自动更新](research-source-updates.md) | 批量检查受影响段落，临时失败退避重试，版本复查后提交候选，由用户确认采纳 |

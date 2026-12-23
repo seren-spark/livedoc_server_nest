@@ -1,4 +1,5 @@
 import { describe, expect, jest, test } from "@jest/globals";
+import { setImmediate as tick } from 'node:timers/promises';
 import { AgentExecutionError } from "../src/ai/agent-execution.js";
 import {
   EvidenceVerificationService,
@@ -44,6 +45,44 @@ function response(value: unknown) {
 }
 
 describe("evidence verification boundary", () => {
+  test('parallel batches preserve offsets, failure priority and IDs despite out-of-order completion', async () => {
+    const text = '负责人为陈青。[a]';
+    const markdown = Array(5).fill(text).join('\n\n');
+    let active = 0, peak = 0;
+    const finished: number[] = [];
+    const result = await new EvidenceVerificationService().verify({ ...input(), batch_chars: 10, parallel_batches: true,
+      candidate: { kind: 'document', title: '负责人', document_id: 'doc', markdown, citation_ids: ['a'] } }, async messages => {
+      const segment = JSON.parse(messages[1]!.content!).segments[0];
+      const start = segment.location.start;
+      peak = Math.max(peak, ++active);
+      await tick();
+      if (start === 0) await tick();
+      active--;
+      finished.push(start);
+      const report = start < 24 ? unsupported() : supported();
+      report.claims[0]!.location = segment.location;
+      if (start === 12) report.recovery = { ...report.recovery, action: 'clarify', question: '确认负责人？' };
+      return { role: 'assistant', content: JSON.stringify(report) };
+    });
+    expect(peak).toBe(2);
+    expect(finished[0]).toBe(12);
+    expect(result.claims.map(c => c.location.start)).toEqual([0, 12, 24, 36, 48]);
+    expect(result.recovery).toMatchObject({ action: 'clarify', question: '确认负责人？', claim_ids: ['batch1:c', 'batch2:c'] });
+  });
+  test('technical verification failure drains concurrent batches without partial delivery', async () => {
+    let calls = 0;
+    let drained = false;
+    await expect(new EvidenceVerificationService().verify({ ...input(), batch_chars: 10, parallel_batches: true,
+      candidate: { kind: 'document', title: '报告', document_id: 'doc', markdown: Array(4).fill('负责人为陈青。[a]').join('\n\n'), citation_ids: ['a'] } },
+    async () => {
+      if (++calls === 1) throw new Error('offline');
+      await tick();
+      drained = true;
+      throw new Error('offline');
+    })).rejects.toMatchObject({ code: 'VERIFICATION_UNAVAILABLE' });
+    expect(calls).toBe(2);
+    expect(drained).toBe(true);
+  });
   test("uses an injected single-attempt budgeted model turn and binds exact candidate version", async () => {
     const turn = response(supported());
     const report = await new EvidenceVerificationService().verify(input(), turn);

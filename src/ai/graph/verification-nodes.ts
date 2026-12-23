@@ -1,5 +1,6 @@
 import { AgentExecutionError } from '../agent-execution.js';
 import { activeChallenge, finishChallenge, skipChallenge } from '../research-challenges.js';
+import { RESEARCH_EXECUTION } from '../research-execution.js';
 import { verificationRequestEstimate, type VerificationInput } from '../evidence-verification.service.js';
 import { dependencyClosure } from '../step-versions.js';
 import { researchChapterCount } from '../research-writing.service.js';
@@ -29,6 +30,7 @@ type Dependencies = Pick<
   | 'request'
   | 'research'
   | 'reportFormatting'
+  | 'incremental'
   | 'recoveryV2'
   | 'correctionLimit'
   | 'researchSkill'
@@ -59,6 +61,7 @@ export function createVerificationNodes(dependencies: Dependencies) {
     request,
     research,
     reportFormatting,
+    incremental,
     recoveryV2,
     correctionLimit,
     researchSkill,
@@ -89,6 +92,7 @@ export function createVerificationNodes(dependencies: Dependencies) {
         query: effective.query,
         constraints: writingConstraints(b.context),
         skill: researchSkill,
+        ...(incremental ? { execution: RESEARCH_EXECUTION.version } : {}),
       });
       const key = `research:brief:${fingerprint}`;
       let brief = await repo.optionalArtifact<ResearchBrief>(id, key);
@@ -98,7 +102,7 @@ export function createVerificationNodes(dependencies: Dependencies) {
           state.plan!,
           researchSkill!,
           (messages, options) => runtime.turn(environment(state), messages, [], options),
-          reportFormatting ? { templateInstructions: b.context.template?.instructions } : undefined,
+          reportFormatting ? { templateInstructions: b.context.template?.instructions, incremental } : undefined,
         );
         await repo.saveArtifact(id, generation, key, brief);
       }
@@ -126,7 +130,7 @@ export function createVerificationNodes(dependencies: Dependencies) {
         candidate_version: state.candidateVersion,
       });
       const verificationInput: VerificationInput = {
-        ...(research ? { batch_chars: RESEARCH_BATCH_CHARS } : {}),
+        ...(research ? { batch_chars: RESEARCH_BATCH_CHARS, parallel_batches: incremental } : {}),
         candidate: candidate.result,
         candidate_version: state.candidateVersion,
         request: environment(state).request,

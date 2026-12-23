@@ -179,45 +179,61 @@ export class AgentGraphService implements OnModuleDestroy {
   async research(id: string, context: AccessContext, question: string | undefined, offset: number, limit: number) {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 20)
       throw new BadRequestException('研究明细分页参数无效');
-    const run = await this.repository.get(id, context);
-    await this.authorizeProgress(id, context);
-    const brief = run.payload.research_brief_key ? await this.repository.artifact(id, run.payload.research_brief_key) : null;
-    const coverageArtifact = run.payload.research_coverage_key ? await this.repository.artifact<any>(id, run.payload.research_coverage_key) : null;
-    const noteArtifact = run.payload.research_notes_key ? await this.repository.artifact<any>(id, run.payload.research_notes_key) : null;
+    const { run, refs } = await this.progressContext(id, context);
+    const { research_brief_key, research_coverage_key, research_notes_key } = run.payload;
+    const keys = [research_brief_key, research_coverage_key, research_notes_key].filter((k): k is string => !!k);
+    const details = await this.repository.artifactBatch<any>(id, keys);
+    const brief = research_brief_key ? details.get(research_brief_key) : null;
+    const coverageArtifact = research_coverage_key ? details.get(research_coverage_key) : null;
+    const noteArtifact = research_notes_key ? details.get(research_notes_key) : null;
     for (const artifact of [coverageArtifact, noteArtifact].filter(Boolean)) {
       if (!Array.isArray(artifact.source_keys) || artifact.source_keys.some((key: unknown) => typeof key !== 'string' || !key.trim()) ||
         (artifact.challenges?.length && !artifact.source_keys.length))
         throw new ConflictException('研究记录缺少来源校验信息，请重新生成');
     }
-    for (const key of new Set<string>([...(coverageArtifact?.source_keys ?? []), ...(noteArtifact?.source_keys ?? [])])) {
-      const source = await this.repository.artifact<WorkerOutput>(id, key);
-      await this.document.validateGraphSources(source.citations, source.wiki_reads ?? [], context);
-    }
+    const history: string[] = [...(coverageArtifact?.source_keys ?? []), ...(noteArtifact?.source_keys ?? [])];
+    await this.validateProgressOutputs(id, context, [...refs, ...history]);
     const { source_keys: _sources, challenge_verdict: _proposal, ...coverageReport } = coverageArtifact ?? {};
     const coverage = coverageArtifact ? coverageReport : null;
     const notes = (noteArtifact?.notes ?? []).filter((note: any) => !question || note.question_id === question);
     return { brief, coverage, node_costs: researchCosts(run.payload.traces), notes: notes.slice(offset, offset + limit), total: notes.length,
       next_offset: offset + limit < notes.length ? offset + limit : null };
   }
+  private async validateProgressOutputs(id: string, context: AccessContext, refs: string[]) {
+    const sources = await this.repository.artifactBatch<Pick<WorkerOutput, 'citations' | 'wiki_reads'>>(id, [...new Set(refs)], true);
+    // Deduplicate complete records within this request only. Different versions and snapshots must still be checked.
+    const unseen = (seen: Set<string>) => (record: unknown) => {
+      const key = JSON.stringify(record);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    };
+    const newCitation = unseen(new Set());
+    const newProof = unseen(new Set());
+    for (const source of sources.values()) {
+      if (!Array.isArray(source?.citations) || (source.wiki_reads != null && !Array.isArray(source.wiki_reads)))
+        throw new ConflictException('研究记录缺少来源校验信息，请重新生成');
+      const citations = source.citations.filter(newCitation);
+      const proofs = (source.wiki_reads ?? []).filter(newProof);
+      if (citations.length || proofs.length) await this.document.validateGraphSources(citations, proofs, context);
+    }
+  }
   async authorizeProgress(id: string, context: AccessContext) {
+    const { refs } = await this.progressContext(id, context);
+    await this.validateProgressOutputs(id, context, refs);
+  }
+  private async progressContext(id: string, context: AccessContext) {
     const current = await this.auth.identityByUserId(context.user_id);
     if (!current || current.space_id !== context.space_id)
       throw new ConflictException("访问身份已失效");
     Object.assign(context, current);
+    const run = await this.repository.get(id, current);
     const input = await this.repository.artifact<DocumentAgentDto>(id, "input");
     await this.document.validateIdentity(input, current, undefined, true);
     const tuple = await new MySqlCheckpointSaver(this.repository.db).getTuple({
       configurable: { thread_id: id },
     });
-    const run = await this.repository.get(id, current);
-    for (const ref of progressOutputs(run, tuple?.checkpoint.channel_values)) {
-      const result = await this.repository.artifact<WorkerOutput>(id, ref);
-      await this.document.validateGraphSources(
-        result.citations,
-        result.wiki_reads ?? [],
-        current,
-      );
-    }
+    return { run, refs: progressOutputs(run, tuple?.checkpoint.channel_values) };
   }
   async list(context: AccessContext, conversation?: string, key?: string) {
     if (!this.repository.db.metadataEnabled) return [];

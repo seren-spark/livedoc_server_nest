@@ -16,7 +16,8 @@ export const briefSchema = z.object({
   goal: text, audience: z.string().max(2000), deliverable: text,
   constraints: z.array(text).max(30), unknowns: z.array(text).max(20), preferred_sources: z.array(text).max(20),
   questions: z.array(z.object({ id, text, section_ids: z.array(id).min(1).max(12) }).strict()).min(1).max(20),
-  sections: z.array(z.object({ id, title: text, question_ids: z.array(id).min(1).max(20) }).strict()).min(1).max(12),
+  sections: z.array(z.object({ id, title: text, question_ids: z.array(id).min(1).max(20),
+    depends_on: z.array(id).max(11).optional() }).strict()).min(1).max(12),
   report_format: researchReportFormatSchema.optional(),
 }).strict();
 export type ResearchBrief = z.infer<typeof briefSchema>;
@@ -29,7 +30,26 @@ export function validateBrief(value: unknown): ResearchBrief {
       q.section_ids.some(s => !sections.get(s)?.question_ids.includes(q.id))) ||
     brief.sections.some(s => new Set(s.question_ids).size !== s.question_ids.length ||
       s.question_ids.some(q => !questions.get(q)?.section_ids.includes(s.id)))) throw new Error('研究问题和章节映射无效');
+  const prior = new Set<string>();
+  for (const section of brief.sections) {
+    const deps = section.depends_on ?? [];
+    if (new Set(deps).size !== deps.length || deps.some(key => !prior.has(key)))
+      throw new Error('章节依赖必须指向不重复的前置章节');
+    prior.add(section.id);
+  }
   return brief;
+}
+
+/** Dependencies pass the underlying questions and evidence, never a generated paragraph as a source. */
+export function chapterBrief(brief: ResearchBrief, section: ResearchBrief['sections'][number]): ResearchBrief {
+  const included = new Set([section.id]);
+  for (const current of [...brief.sections].reverse()) {
+    if (included.has(current.id)) for (const parent of current.depends_on ?? []) included.add(parent);
+  }
+  const sections = brief.sections.filter(s => included.has(s.id));
+  const questions = new Set(sections.flatMap(s => s.question_ids));
+  return { ...brief, sections, questions: brief.questions.filter(q => questions.has(q.id))
+    .map(q => ({ ...q, section_ids: q.section_ids.filter(id => included.has(id)) })) };
 }
 
 export type ResearchNote = { question_id: string; findings: WorkerHandoff['findings']; missing: string[]; conflicts: WorkerHandoff['conflicts'] };
@@ -130,11 +150,13 @@ export function stalledResearchQuestions(supplements: ResearchSupplement[], comp
 
 export function focusResearchBrief(brief: ResearchBrief, questionIds: string[]): ResearchBrief {
   const ids = new Set(questionIds);
+  const selected = brief.sections.filter(section => section.question_ids.some(id => ids.has(id)));
+  const retained = new Set(selected.map(section => section.id));
   return {
     ...brief,
     questions: brief.questions.filter(question => ids.has(question.id)),
-    sections: brief.sections.filter(section => section.question_ids.some(id => ids.has(id)))
-      .map(section => ({ ...section, question_ids: section.question_ids.filter(id => ids.has(id)) })),
+    sections: selected.map(section => ({ ...section, question_ids: section.question_ids.filter(id => ids.has(id)),
+      ...(section.depends_on ? { depends_on: section.depends_on.filter(id => retained.has(id)) } : {}) })),
   };
 }
 export function candidateText(candidate: AgentResult, field: string, editId?: string): string | undefined {

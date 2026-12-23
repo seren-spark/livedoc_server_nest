@@ -22,6 +22,7 @@ type Dependencies = Pick<
   | 'request'
   | 'v2'
   | 'research'
+  | 'incremental'
   | 'recoveryV2'
   | 'researchSkill'
   | 'budget'
@@ -51,6 +52,7 @@ export function createDeliveryNodes(dependencies: Dependencies) {
     request,
     v2,
     research,
+    incremental,
     recoveryV2,
     researchSkill,
     budget,
@@ -94,6 +96,7 @@ export function createDeliveryNodes(dependencies: Dependencies) {
         await repo.saveArtifact(id, generation, notesKey, noteArtifact);
         await repo.saveDelivery(id, generation, { research_notes_key: notesKey });
         result = await researchWriter.chapters({
+          incremental,
           request: environment(state, true).request,
           skill: researchSkill!,
           brief: await repo.artifact<ResearchBrief>(id, state.researchBrief),

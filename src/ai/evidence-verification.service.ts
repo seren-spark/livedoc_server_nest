@@ -2,6 +2,7 @@ import { HttpException, Injectable } from "@nestjs/common";
 import { Ajv } from "ajv";
 import { isDeepStrictEqual } from "node:util";
 import { AgentExecutionError } from "./agent-execution.js";
+import { mapResearchTasks, RESEARCH_EXECUTION } from './research-execution.js';
 import type { DocumentAgentDto } from "./document-agent.dto.js";
 import type { AgentCitation, AgentMessage, AgentResult, ExecutionPlan } from "./document-agent.types.js";
 import { parseModelJson, selectAgentCitations, validateAgentResult } from "./document-agent.validation.js";
@@ -42,6 +43,7 @@ export interface VerificationReport {
 export interface VerificationInput {
   /** Internal research policy: bound the text repeated in each verification response. */
   batch_chars?: number;
+  parallel_batches?: boolean;
   candidate: AgentResult;
   candidate_version: number;
   request: DocumentAgentDto;
@@ -199,14 +201,13 @@ export class EvidenceVerificationService {
         throw new Error('核验批次大小无效');
       const batches = verificationBatches(input, input.batch_chars);
       if (batches.length <= 1) return this.verifySegments(input, turn);
-      const reports: VerificationReport[] = [];
-      for (const [index, segments] of batches.entries()) {
-        input.signal?.throwIfAborted();
+      const width = input.parallel_batches ? RESEARCH_EXECUTION.verification : 1;
+      const reports = await mapResearchTasks(batches, width, input.signal, async (segments, index) => {
         const report = await this.verifySegments(input, turn, segments);
         const prefix = `batch${index + 1}:`;
-        reports.push({ ...report, claims: report.claims.map(claim => ({ ...claim, id: prefix + claim.id })),
-          recovery: { ...report.recovery, claim_ids: report.recovery.claim_ids.map(id => prefix + id) } });
-      }
+        return { ...report, claims: report.claims.map(claim => ({ ...claim, id: prefix + claim.id })),
+          recovery: { ...report.recovery, claim_ids: report.recovery.claim_ids.map(id => prefix + id) } };
+      });
       const failed = reports.filter(report => !report.passed);
       const chosen = ['clarify', 'rerun', 'research', 'repair'].flatMap(action => failed.filter(report => report.recovery.action === action))[0];
       return { candidate_version: input.candidate_version, passed: !failed.length, claims: reports.flatMap(report => report.claims),

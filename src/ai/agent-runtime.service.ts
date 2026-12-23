@@ -198,10 +198,9 @@ export class AgentRuntimeService {
           : options.role === "critic"
             ? 15
             : this.config.llmTimeoutSeconds;
-    const stageSignal = AbortSignal.any([
-      signal,
-      AbortSignal.timeout(stageSeconds * 1000),
-    ]);
+    // Waiting for sibling reservations still counts against the run deadline, not provider response time.
+    const startStage = () => AbortSignal.any([signal, AbortSignal.timeout(stageSeconds * 1000)]);
+    let stageSignal = environment.ledger?.waitsForSettlement ? undefined : startStage();
     const finalization = options.finalization ?? (environment.task_id === "primary");
     const limits = {
       tokens: this.config.agentMaxTotalTokens,
@@ -212,7 +211,7 @@ export class AgentRuntimeService {
     callOptions.requiredContextTokens = count + maxOutputTokens + RESEARCH_LIMITS.requestOverhead;
     const excludedProfiles: string[] = [];
     for (let attempt = 1; ; attempt++) {
-      stageSignal.throwIfAborted();
+      (stageSignal ?? signal).throwIfAborted();
       const settle = await reserveWorkerModelBudget(
         environment,
         count + RESEARCH_LIMITS.requestOverhead,
@@ -220,6 +219,7 @@ export class AgentRuntimeService {
         limits,
         finalizationReserve,
       );
+      stageSignal ??= startStage();
       if (localUsage && localUsage !== usage) localUsage.model_requests++;
       const role = options.role ?? "main";
       const trace = startAgentSpan(
@@ -252,6 +252,7 @@ export class AgentRuntimeService {
         });
       };
       try {
+        stageSignal.throwIfAborted();
         publishModelProgress('running');
         const response = await withAbort(
           this.llm.agentTurn(messages, tools, stageSignal, {

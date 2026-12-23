@@ -15,6 +15,7 @@ import type { EvidenceVerificationService } from '../evidence-verification.servi
 import { activeStepOutputs } from '../step-versions.js';
 import type { ResearchWritingService } from '../research-writing.service.js';
 import { researchAllowance } from '../research-policy.js';
+import { RESEARCH_EXECUTION, coordinateReservations } from '../research-execution.js';
 import { researchChapterCount } from '../research-writing.service.js';
 import { focusResearchBrief, type ResearchBrief } from '../research-writing.js';
 import type { WritingSkillSnapshot } from '../writing-skills.types.js';
@@ -53,6 +54,7 @@ export async function createGraphRuntime(
   const request = await repo.artifact<DocumentAgentDto>(id, 'input');
   const v2 = run.graph_version === 'v2';
   const research = v2 && run.payload.policy?.research_writing === true;
+  const incremental = research && run.payload.policy.execution?.version === RESEARCH_EXECUTION.version;
   const reportFormatting =
     research && run.payload.policy.report_format_version === RESEARCH_REPORT_FORMAT_VERSION;
   const recoveryV2 = research && run.payload.policy.version === RESEARCH_RECOVERY_POLICY.version;
@@ -62,6 +64,14 @@ export async function createGraphRuntime(
     : undefined;
   const personal = await settings.runtime(context);
   const budget = run.budget;
+  const reserve: NonNullable<WorkerEnvironment['ledger']>['reserve'] = async (prompt, max, limits, finalReserve) => {
+    const r = await repo.reserve(id, generation, prompt, max, limits, finalReserve);
+    Object.assign(budget, r.budget);
+    return async actual => {
+      Object.assign(budget, await repo.settle(id, r.reservation, actual));
+    };
+  };
+  const reserveModel = incremental ? coordinateReservations(reserve, signal) : reserve;
   let events: Promise<void> = Promise.resolve();
   const flush = () => events;
   const emit = (event: string, data: Record<string, any>) => {
@@ -94,16 +104,11 @@ export async function createGraphRuntime(
     features: v2 ? run.payload.policy : undefined,
     emit,
     ledger: {
+      waitsForSettlement: incremental,
       increment: async (counter, limit) => {
         Object.assign(budget, await repo.increment(id, generation, counter, limit));
       },
-      reserve: async (prompt, max, limits, reserve) => {
-        const r = await repo.reserve(id, generation, prompt, max, limits, reserve);
-        Object.assign(budget, r.budget);
-        return async (actual) => {
-          Object.assign(budget, await repo.settle(id, r.reservation, actual));
-        };
-      },
+      reserve: reserveModel,
     },
   });
   const output = async (key: string) => {
@@ -286,6 +291,7 @@ export async function createGraphRuntime(
     v2,
     research,
     reportFormatting,
+    incremental,
     recoveryV2,
     correctionLimit,
     researchSkill,

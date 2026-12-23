@@ -44,6 +44,7 @@ export interface WorkerEnvironment {
   signal: AbortSignal;
   budget: AgentUsage;
   ledger?: {
+    waitsForSettlement?: boolean;
     reserve: (
       prompt: number,
       maxOutput: number,

@@ -1,6 +1,17 @@
 import { describe, expect, test } from '@jest/globals';
 import { graphFingerprint, RESEARCH_POLICY, RESEARCH_RECOVERY_POLICY, RESEARCH_RECOVERY_WEB_POLICY, RESEARCH_WEB_POLICY,
-  RESEARCH_FORMAT_POLICY, RESEARCH_RECOVERY_FORMAT_POLICY, supportedPolicy, V2_POLICY } from '../src/ai/graph/graph-policy.js';
+  RESEARCH_FORMAT_POLICY, RESEARCH_RECOVERY_FORMAT_POLICY, supportedPolicy, V2_POLICY,
+  RESEARCH_INCREMENTAL_POLICY, RESEARCH_RECOVERY_INCREMENTAL_POLICY } from '../src/ai/graph/graph-policy.js';
+
+test('new research runs pin execution settings and retain serial policy fingerprints', () => {
+  for (const [before, after] of [[RESEARCH_FORMAT_POLICY, RESEARCH_INCREMENTAL_POLICY],
+    [RESEARCH_RECOVERY_FORMAT_POLICY, RESEARCH_RECOVERY_INCREMENTAL_POLICY]] as const) {
+    expect(supportedPolicy(before)).toBe(true);
+    expect(supportedPolicy(JSON.parse(JSON.stringify(after)))).toBe(true);
+    expect(supportedPolicy({ ...after, execution: { ...after.execution, chapters: 6 } })).toBe(false);
+    expect(graphFingerprint('base', 'v2', before)).not.toBe(graphFingerprint('base', 'v2', after));
+  }
+});
 
 describe('persisted graph policy compatibility', () => {
   test('v1 retains its existing base fingerprint', () => {

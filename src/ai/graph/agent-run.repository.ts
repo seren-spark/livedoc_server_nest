@@ -14,7 +14,7 @@ import type { DocumentAgentDto } from "../document-agent.dto.js";
 import type { AgentRunRecord } from "../agent-audit.service.js";
 import { emptyUsage, type AgentUsage } from "../agent-runtime.types.js";
 import { AgentExecutionError } from "../agent-execution.js";
-import { graphFingerprint, V2_POLICY, RESEARCH_FORMAT_POLICY, RESEARCH_RECOVERY_FORMAT_POLICY } from './graph-policy.js';
+import { graphFingerprint, V2_POLICY, RESEARCH_INCREMENTAL_POLICY, RESEARCH_RECOVERY_INCREMENTAL_POLICY } from './graph-policy.js';
 import type { WritingSkillSnapshot } from '../writing-skills.types.js';
 
 // Apply at both boundaries. Existing event rows predate the separation of progress and source material.
@@ -181,7 +181,7 @@ export class AgentRunRepository {
               : identity.local_id);
       const version = this.config.agentGraphVersion;
       const policy = version !== 'v2' ? undefined : skill?.skill.workflow === 'research_writing'
-        ? this.config.agentResearchRecoveryV2 ? RESEARCH_RECOVERY_FORMAT_POLICY : RESEARCH_FORMAT_POLICY
+        ? this.config.agentResearchRecoveryV2 ? RESEARCH_RECOVERY_INCREMENTAL_POLICY : RESEARCH_INCREMENTAL_POLICY
         : V2_POLICY;
       const payload = {
         identity,
@@ -310,6 +310,23 @@ export class AgentRunRepository {
     );
     if (!record) throw new ConflictException("恢复资料已失效，请重新创建任务");
     return json(record.payload);
+  }
+
+  async artifactBatch<T>(id: string, keys: readonly string[], sourcesOnly = false): Promise<Map<string, T>> {
+    const unique = [...new Set(keys)];
+    const values = new Map<string, T>();
+    if (!unique.length) return values;
+    // Only citations and Wiki proofs are needed to reauthorize progress. Do not fetch all worker bodies.
+    const projection = sourcesOnly
+      ? "JSON_OBJECT('citations', JSON_EXTRACT(payload,'$.citations'), 'wiki_reads', JSON_EXTRACT(payload,'$.wiki_reads'))"
+      : 'payload';
+    const rows = await this.db.query<{ artifact_key: string; payload: unknown }>(
+      `SELECT artifact_key,${projection} AS payload FROM agent_run_artifacts WHERE run_id=? AND artifact_key IN (${unique.map(() => '?').join(',')})`,
+      [id, ...unique],
+    );
+    for (const record of rows) values.set(record.artifact_key, json(record.payload));
+    if (unique.some(key => !values.has(key))) throw new ConflictException('恢复资料已失效，请重新创建任务');
+    return values;
   }
 
   async optionalArtifact<T>(id: string, key: string): Promise<T | null> {

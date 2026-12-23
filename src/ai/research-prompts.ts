@@ -3,6 +3,12 @@ export const RESEARCH_PROMPT_VERSION = 'research-writing-1';
 export const RESEARCH_RECOVERY_PROMPT_VERSION = 'research-writing-2';
 export const RESEARCH_WEB_SUMMARY_VERSION = 'research-web-summary-2';
 export const RESEARCH_REPORT_FORMAT_VERSION = 'research-report-format-1';
+export const SECTION_DEPENDENCIES_PROMPT =
+  '每个 section 增加 depends_on 数组，列出本节需要沿用其研究证据的前置章节 ID。独立章节填 []，总结和选型建议列出所依据的章节。' +
+  '只可引用排在本节之前的章节，不可重复或引用自身。question_ids 仍列本节直接回答的问题。';
+export const SCOPED_SECTION_PROMPT =
+  '本次简报只含目标章节及依赖章节的研究问题。仅写目标章节，按需引用依赖问题的原文，不重复撰写前置章节。' +
+  '只允许引用 evidence 中的 ID，笔记和缺口不能代替原文。';
 export const COMPARISON_CHALLENGE_VERSION = 'comparison-challenge-1';
 export const CHALLENGE_VERDICT_VERSION = 'comparison-verdict-1';
 export const CHALLENGE_VERDICT_PROMPT =

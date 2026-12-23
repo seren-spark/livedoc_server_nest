@@ -2,6 +2,7 @@ import { describe, expect, jest, test } from '@jest/globals';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { AgentGraphService } from '../src/ai/graph/agent-graph.service.js';
 import { AgentRunRepository } from '../src/ai/graph/agent-run.repository.js';
+import { MySqlCheckpointSaver } from '../src/ai/graph/mysql-checkpoint-saver.js';
 const alice = { user_id: 'alice', space_id: 'space', team_ids: [] };
 function harness() {
   const artifacts = new Map<string, any>([
@@ -10,16 +11,47 @@ function harness() {
     ['notes', { notes: [{ question_id: 'q1', findings: [] }, { question_id: 'q2', findings: [] }, { question_id: 'q1', findings: [] }], source_keys: ['source'] }],
     ['source', { citations: [{ id: 'doc', kind: 'document', doc_id: 'doc', version: 1 }], wiki_reads: [] }],
   ]);
-  const repository = { get: jest.fn<any>(async (_id: string, context: typeof alice) => {
+  const repository = { db: { query: async () => [] }, artifact: async () => ({}),
+    get: jest.fn<any>(async (_id: string, context: typeof alice) => {
     if (context.user_id !== 'alice') throw new NotFoundException('任务不存在');
-    return { payload: { research_brief_key: 'brief', research_coverage_key: 'coverage', research_notes_key: 'notes' } };
-  }), artifact: jest.fn<any>(async (_id: string, key: string) => artifacts.get(key)) };
-  const document = { validateGraphSources: jest.fn<any>().mockResolvedValue(undefined) };
-  const service = new AgentGraphService(repository as any, {} as any, document as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
-  jest.spyOn(service, 'authorizeProgress').mockResolvedValue(undefined);
+    return { graph_version: 'v1', payload: { research_brief_key: 'brief', research_coverage_key: 'coverage', research_notes_key: 'notes' } };
+  }), artifactBatch: jest.fn<any>(async (_id: string, keys: string[]) =>
+    new Map(keys.map(key => [key, artifacts.get(key)]))) };
+  const document = { validateIdentity: async () => {}, validateGraphSources: jest.fn<any>().mockResolvedValue(undefined) };
+  const auth = { identityByUserId: async (user_id: string) => ({ ...alice, user_id }) };
+  const service = new AgentGraphService(repository as any, {} as any, document as any, {} as any, auth as any, {} as any, {} as any, {} as any, {} as any);
   return { service, repository, document, artifacts };
 }
 describe('research artifact access', () => {
+  test('batch reads scope keys to one run, deduplicate exact keys and reject missing rows', async () => {
+    const db = { query: jest.fn<any>().mockResolvedValue([{ artifact_key: 'a', payload: '{"citations":[]}' }]) };
+    const repo = new AgentRunRepository(db as any, {} as any);
+    expect(await repo.artifactBatch('run', [])).toEqual(new Map());
+    expect(db.query).not.toHaveBeenCalled();
+    expect(await repo.artifactBatch('run', ['a','a'], true)).toEqual(new Map([['a', { citations: [] }]]));
+    expect(db.query).toHaveBeenCalledWith(expect.stringContaining('JSON_EXTRACT'), ['run', 'a']);
+    await expect(repo.artifactBatch('run', ['a', 'missing'])).rejects.toThrow('恢复资料已失效');
+  });
+  test('batch active and historical references once per request, retaining distinct versions', async () => {
+    const h = harness();
+    const source = h.artifacts.get('source');
+    const proof = { wiki_id: 'wiki', revision: 2 };
+    source.wiki_reads = [proof];
+    const earlier = { ...source.citations[0], version: 0 };
+    h.artifacts.set('prior', { citations: [...source.citations, earlier], wiki_reads: [proof] });
+    h.artifacts.get('coverage').source_keys.push('prior');
+    h.artifacts.set('active', source);
+    const checkpoint = jest.spyOn(MySqlCheckpointSaver.prototype, 'getTuple').mockResolvedValueOnce({
+      checkpoint: { channel_values: { outputs: { first: 'source', second: 'active' } } },
+    } as any);
+    try { await h.service.research('run', alice, undefined, 0, 10); } finally { checkpoint.mockRestore(); }
+    expect(h.repository.get).toHaveBeenCalledTimes(1);
+    expect(h.repository.artifactBatch).toHaveBeenNthCalledWith(1, 'run', ['brief', 'coverage', 'notes']);
+    expect(h.repository.artifactBatch).toHaveBeenNthCalledWith(2, 'run', ['source', 'active', 'prior'], true);
+    expect(h.document.validateGraphSources.mock.calls).toEqual([[source.citations, [proof], alice], [[earlier], [], alice]]);
+    h.document.validateGraphSources.mockRejectedValue(new ForbiddenException());
+    await expect(h.service.research('run', alice, undefined, 0, 10)).rejects.toThrow(ForbiddenException);
+  });
   test('persist only progress metadata and sanitize old event rows on replay', async () => {
     const stored: any[] = [];
     const manager = { query: async (sql: string, params: any[]) => {

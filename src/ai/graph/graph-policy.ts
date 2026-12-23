@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { RESEARCH_EXECUTION } from '../research-execution.js';
 import { RESEARCH_REPORT_FORMAT_VERSION, RESEARCH_WEB_SUMMARY_VERSION } from '../research-prompts.js';
 
 export const V2_POLICY = Object.freeze({
@@ -21,9 +22,11 @@ export const RESEARCH_WEB_POLICY = Object.freeze({ ...RESEARCH_POLICY, web_summa
 export const RESEARCH_RECOVERY_WEB_POLICY = Object.freeze({ ...RESEARCH_RECOVERY_POLICY, web_summary_version: RESEARCH_WEB_SUMMARY_VERSION });
 export const RESEARCH_FORMAT_POLICY = Object.freeze({ ...RESEARCH_WEB_POLICY, report_format_version: RESEARCH_REPORT_FORMAT_VERSION });
 export const RESEARCH_RECOVERY_FORMAT_POLICY = Object.freeze({ ...RESEARCH_RECOVERY_WEB_POLICY, report_format_version: RESEARCH_REPORT_FORMAT_VERSION });
+export const RESEARCH_INCREMENTAL_POLICY = Object.freeze({ ...RESEARCH_FORMAT_POLICY, execution: RESEARCH_EXECUTION });
+export const RESEARCH_RECOVERY_INCREMENTAL_POLICY = Object.freeze({ ...RESEARCH_RECOVERY_FORMAT_POLICY, execution: RESEARCH_EXECUTION });
 
 const policies = [V2_POLICY, RESEARCH_POLICY, RESEARCH_RECOVERY_POLICY, RESEARCH_WEB_POLICY, RESEARCH_RECOVERY_WEB_POLICY,
-  RESEARCH_FORMAT_POLICY, RESEARCH_RECOVERY_FORMAT_POLICY];
+  RESEARCH_FORMAT_POLICY, RESEARCH_RECOVERY_FORMAT_POLICY, RESEARCH_INCREMENTAL_POLICY, RESEARCH_RECOVERY_INCREMENTAL_POLICY];
 
 export function supportedPolicy(policy: any): boolean {
   return policies.some(candidate => isDeepStrictEqual(candidate, policy));

@@ -1,6 +1,6 @@
 import { RESEARCH_LIMITS } from './research-policy.js';
 import { enforceComparison, type ComparisonCell } from './research-comparison.js';
-import type { ComparisonChallenge } from './research-challenges.js';
+import type { ChallengeVerdict, ComparisonChallenge } from './research-challenges.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { AgentResult, AgentCitation } from './document-agent.types.js';
@@ -88,6 +88,7 @@ const recoveryCoverageSchema = coverageSchema.extend({
 export type ResearchReview = z.infer<typeof recoveryCoverageSchema> & {
   comparison?: ComparisonCell[];
   challenges?: ComparisonChallenge[];
+  challenge_verdict?: ChallengeVerdict;
   deliverable: boolean;
   completeness: 'complete' | 'partial';
 };

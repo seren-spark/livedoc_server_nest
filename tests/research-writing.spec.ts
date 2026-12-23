@@ -223,6 +223,17 @@ describe('research writing boundaries', () => {
       load: async (key: string) => artifacts.get(key), save: async (key: string, value: unknown) => { artifacts.set(key, value); }, emit: () => {}, signal: new AbortController().signal };
     await new ResearchWritingService().chapters(input); expect(turn).toHaveBeenCalledTimes(5);
     await new ResearchWritingService().chapters(input); expect(turn).toHaveBeenCalledTimes(6);
+    const notes = [{ question_id: 'q1', findings: [], missing: ['限制待核实'], conflicts: [] }];
+    const updated = { ...input, candidate: { ...candidate, research_notes: notes } };
+    await new ResearchWritingService().chapters(updated);
+    const beforeChange = turn.mock.calls.length;
+    notes[0]!.missing = ['需要核对跨区延迟'];
+    await new ResearchWritingService().chapters(updated);
+    // Only s1 and s3 use q1. Other chapters hit the cache, integration always runs.
+    expect(turn.mock.calls.slice(beforeChange).map(([messages]) => JSON.parse((messages as { content: string }[])[1]!.content).section?.id))
+      .toEqual(['s1', 's3', undefined]);
+    await expect(new ResearchWritingService().chapters({ ...updated,
+      candidate: { ...updated.candidate, citations: [] } })).rejects.toThrow('缓存章节引用未交付的证据');
   });
   test('chapter integration for current-document writing preserves the original edit targets', async () => {
     const draft: WorkerOutput = { ...candidate, result: { kind: 'edits', edits: [{ id: 'edit', operation: 'replace',

@@ -80,10 +80,74 @@ test.each([false, true])('routes an unproven challenge to one bounded search, po
   Object.assign(state, recovered, { primary: 'second' });
   const next = await review();
   expect(next.recovery.action).toBe('none');
-  expect(next.challenges).toEqual(initial.challenges);
+  expect(initial.challenges[0].outcome.status).toBe('pending');
+  expect(next.challenges).toMatchObject([{ ...challenge, outcome: { status: 'researching' } }]);
   expect(next.source_keys).toEqual(expect.arrayContaining(['first', 'second']));
   expect(versions[1]).not.toContain('comparison-challenge-1');
+  expect(versions[1]).toContain('comparison-verdict-1');
   expect((await verify()).passed).toBe(true);
+  expect(artifacts[state.researchReview].challenges[0].outcome.status).toBe('inconclusive');
+});
+
+test.each([
+  ['resolved', '同区场景建议选甲', 'a', 'resolved'],
+  ['resolved', claim, 'a', 'inconclusive'],
+  ['dismissed', claim, 'a', 'dismissed'],
+  ['dismissed', claim, 'unknown', 'inconclusive'],
+  ['inconclusive', claim, 'a', 'inconclusive'],
+])('finalize %s only against the verified passage %s and evidence %s', async (status, text, evidence, expected) => {
+  const { deps, state, artifacts, review, verify } = setup(true, [{ ...challenge, source }]);
+  await review();
+  await verify();
+  expect(artifacts[state.researchReview].challenges[0].outcome.status).toBe('reviewing');
+  artifacts.second = { ...artifacts.first, result: { ...artifacts.first.result, markdown: markdown.replace(claim, text) } };
+  Object.assign(state, { candidateVersion: 1, correctionCount: 1, primary: 'second', researchRecoveryAction: 'repair' });
+  const location = { field: 'markdown', start: 0, end: text.length };
+  deps.runtime.turn = async (_: unknown, messages: any[]) => {
+    const payload = JSON.parse(messages[1].content);
+    expect(payload.initial_challenge).toMatchObject({ claim, check: challenge.check, question_id: 'q' });
+    return { content: JSON.stringify({
+      candidate_version: 1, recovery: { action: 'none', instruction: '' },
+      items: [{ question_id: 'q', status: 'covered', citation_ids: ['a'], reason: '已回答', gap_declared: false, locations: [location] }],
+      challenge_verdict: { question_id: 'q', status, candidate_version: 1, revised_claim: text, reason: '核对原文', evidence_ids: [evidence] },
+    }) };
+  };
+  deps.verifier.verify = async () => ({ passed: true, candidate_version: 1, recovery: { action: 'none' },
+    claims: [{ status: 'supported', location, citation_ids: ['a'], text }] });
+  const provisional = await review();
+  expect(provisional.challenges[0].outcome.status).toBe('reviewing');
+  const decision = await verify();
+  const final = artifacts[decision.research_review_key];
+  expect(final.challenges[0].outcome).toMatchObject({ status: expected, candidate_version: 1 });
+  expect(final).not.toHaveProperty('challenge_verdict');
+  if (expected !== 'inconclusive')
+    expect(final.challenges[0].outcome).toMatchObject({ evidence_ids: ['a'], revised_claim: text });
+  expect(await verify()).toEqual(decision);
+});
+
+test('rev 2 snapshots keep their original follow-up prompt', async () => {
+  const { deps, state, review, verify, versions } = setup();
+  deps.researchSkill.skill.revision = 2;
+  expect((await review()).challenges[0].outcome).toBeUndefined();
+  await verify();
+  state.candidateVersion = 1;
+  await review();
+  expect(versions[0]).toContain('comparison-challenge-1');
+  expect(versions[1]).not.toContain('comparison-verdict');
+});
+
+test('a factual failure never publishes a proposed resolution', async () => {
+  const { deps, state, artifacts, review, verify } = setup();
+  await review();
+  await verify();
+  state.candidateVersion = 1;
+  const current = await review();
+  current.challenge_verdict = { question_id: 'q', candidate_version: 1, status: 'dismissed',
+    reason: '尚未核实', revised_claim: claim, evidence_ids: ['a'] };
+  deps.verifier.verify = async () => ({ passed: false, candidate_version: 1, claims: [],
+    recovery: { action: 'repair', instruction: '修正事实问题' } });
+  expect((await verify()).passed).toBe(false);
+  expect(artifacts[state.researchReview].challenges[0].outcome.status).toBe('researching');
 });
 
 test('a read quote permits a repair, but the speculative question is excluded from the instruction', async () => {
@@ -117,6 +181,7 @@ test('respect a user stop, exhausted allowance, stalled questions and unavailabl
   for (const fixture of [stopped, blocked, noSources]) {
     const report = await fixture.review();
     expect(report.challenges[0].suggestion).toBe('observe');
+    expect(report.challenges[0].outcome.status).toBe('skipped');
     expect(planChallenge(report, true, []).deliverable).toBe(true);
     expect((await fixture.verify()).passed).toBe(true);
   }
@@ -138,6 +203,7 @@ test.each([true, false])('stop between verification and recovery keeps the alrea
   const resumed = await createVerificationNodes(deps).recover_candidate(state);
   expect(artifacts[resumed.verification!]).toMatchObject({ passed: true, candidate_version: 0, recovery: { action: 'none' } });
   expect(artifacts[resumed.researchReview!].deliverable).toBe(true);
+  expect(artifacts[resumed.researchReview!].challenges[0].outcome.status).toBe('skipped');
   expect(resumed.steps).toBeUndefined();
 });
 
@@ -171,6 +237,7 @@ test('table errors and independent verification failures take priority', async (
   const coverage = fact.artifacts[fact.state.researchReview];
   expect(coverage.recovery.action).toBe('none');
   expect(coverage.challenges[0].suggestion).toBe('observe');
+  expect(coverage.challenges[0].outcome.status).toBe('skipped');
   fact.deps.runtime.turn = async (_: unknown, messages: any[]) => {
     expect(messages[1].content).not.toContain(challenge.check);
     return { role: 'assistant', content: JSON.stringify({ ...fact.artifacts.first.result, markdown: '修订后的建议 [a]' }) };

@@ -133,8 +133,11 @@ export async function createGraphRuntime(
       research_coverage_key: key,
       research_completeness: report.completeness,
     });
-    const { source_keys: _sources, ...visible } = report;
-    emit('research_coverage', { ...visible, status: report.deliverable ? report.completeness : 'repairing' });
+    emit('research_coverage', {
+      candidate_version: report.candidate_version, deliverable: report.deliverable, completeness: report.completeness,
+      challenge_count: report.challenges?.length ?? 0, has_details: true,
+      status: report.deliverable ? report.completeness : 'repairing',
+    });
   };
   const publishVerification = async (key: string, report: StoredVerification) => {
     await repo.saveDelivery(id, generation, {

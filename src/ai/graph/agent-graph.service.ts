@@ -185,14 +185,15 @@ export class AgentGraphService implements OnModuleDestroy {
     const coverageArtifact = run.payload.research_coverage_key ? await this.repository.artifact<any>(id, run.payload.research_coverage_key) : null;
     const noteArtifact = run.payload.research_notes_key ? await this.repository.artifact<any>(id, run.payload.research_notes_key) : null;
     for (const artifact of [coverageArtifact, noteArtifact].filter(Boolean)) {
-      if (!Array.isArray(artifact.source_keys) || artifact.source_keys.some((key: unknown) => typeof key !== 'string'))
+      if (!Array.isArray(artifact.source_keys) || artifact.source_keys.some((key: unknown) => typeof key !== 'string' || !key.trim()) ||
+        (artifact.challenges?.length && !artifact.source_keys.length))
         throw new ConflictException('研究记录缺少来源校验信息，请重新生成');
     }
     for (const key of new Set<string>([...(coverageArtifact?.source_keys ?? []), ...(noteArtifact?.source_keys ?? [])])) {
       const source = await this.repository.artifact<WorkerOutput>(id, key);
       await this.document.validateGraphSources(source.citations, source.wiki_reads ?? [], context);
     }
-    const { source_keys: _sources, ...coverageReport } = coverageArtifact ?? {};
+    const { source_keys: _sources, challenge_verdict: _proposal, ...coverageReport } = coverageArtifact ?? {};
     const coverage = coverageArtifact ? coverageReport : null;
     const notes = (noteArtifact?.notes ?? []).filter((note: any) => !question || note.question_id === question);
     return { brief, coverage, node_costs: researchCosts(run.payload.traces), notes: notes.slice(offset, offset + limit), total: notes.length,

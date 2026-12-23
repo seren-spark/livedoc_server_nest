@@ -1,4 +1,5 @@
 import { AgentExecutionError } from '../agent-execution.js';
+import { activeChallenge, finishChallenge, skipChallenge } from '../research-challenges.js';
 import { verificationRequestEstimate, type VerificationInput } from '../evidence-verification.service.js';
 import { dependencyClosure } from '../step-versions.js';
 import { researchChapterCount } from '../research-writing.service.js';
@@ -162,11 +163,12 @@ export function createVerificationNodes(dependencies: Dependencies) {
       let researchQuestionIds: string[] = [];
       if (research && state.researchReview) {
         let coverage = await repo.artifact<StoredResearchReview>(id, state.researchReview);
-        const selected = coverage.candidate_version === 0 && coverage.challenges?.find(c => c.suggestion !== 'observe');
+        const active = activeChallenge(coverage);
+        const selected = coverage.candidate_version === 0 ? active : undefined;
         if (selected && !report.passed) {
           // A failed factual check owns the correction. Do not pass a speculative query into the writer.
           coverage = { ...coverage, deliverable: true, recovery: { action: 'none', instruction: '' },
-            challenges: coverage.challenges?.map(c => ({ ...c, suggestion: 'observe' })) };
+            challenges: coverage.challenges?.map(c => c === selected ? skipChallenge(c, '优先修正事实核验发现的问题。') : c) };
           researchReview = state.researchReview + ':fact-priority';
           await saveResearchReview(researchReview, coverage);
         }
@@ -174,7 +176,8 @@ export function createVerificationNodes(dependencies: Dependencies) {
           report.recovery.action === 'research' || (report.passed && coverage.recovery.action === 'research');
         if (!recoveryV2 && wantsResearch && run.control?.research_mode === 'stop_search') {
           if (report.passed) {
-            coverage = { ...coverage, ...stopResearchSupplement(coverage) };
+            coverage = { ...coverage, ...stopResearchSupplement(coverage),
+              challenges: coverage.challenges?.map(c => c === selected ? skipChallenge(c, '用户已停止检索。') : c) };
             researchReview = state.researchReview + ':user-stop';
             await saveResearchReview(researchReview, coverage);
           } else {
@@ -211,7 +214,10 @@ export function createVerificationNodes(dependencies: Dependencies) {
               : coverage.recovery.question_ids!.filter((question) => !stalled.has(question));
             const targets = researchQuestionIds;
             if (!targets.length) {
-              coverage = { ...coverage, ...stopResearchSupplement(coverage) };
+              const reason = skipReason === 'user_stop' ? '用户已停止检索。' : skipReason === 'budget'
+                ? '剩余预算不足以补查并复验。' : '已达到补查限制或未获得新证据。';
+              coverage = { ...coverage, ...stopResearchSupplement(coverage),
+                challenges: coverage.challenges?.map(c => c === selected ? skipChallenge(c, reason) : c) };
             } else {
               const instruction = selected && selected.suggestion === 'research' ? coverage.recovery.instruction :
                 brief.questions
@@ -238,6 +244,22 @@ export function createVerificationNodes(dependencies: Dependencies) {
                 action: 'repair',
                 instruction: `${report.recovery.instruction}\n补查不可用。按现有证据更正或移除未核实结论，逐项说明剩余缺口。`,
               };
+          }
+        }
+        if (report.passed && active && coverage.challenges && researchSkill?.skill.revision === 3) {
+          const starting = selected && selected.suggestion === coverage.recovery.action;
+          if (starting || (coverage.candidate_version > 0 && coverage.deliverable)) {
+            const challenges = coverage.challenges.map(c => {
+              if (c !== active) return c;
+              if (!starting) return finishChallenge(c, coverage, candidate, report);
+              const search = c.suggestion === 'research';
+              return { ...c, outcome: { status: search ? 'researching' as const : 'reviewing' as const,
+                reason: search ? '已安排反证补查。' : '已安排核对原文与建议。', candidate_version: 0 } };
+            });
+            const { challenge_verdict: _proposal, ...rest } = coverage;
+            coverage = { ...rest, challenges };
+            researchReview = `research:outcome:${state.candidateVersion}:${contentHash(coverage)}`;
+            await saveResearchReview(researchReview, coverage);
           }
         }
         if (report.passed && !coverage.deliverable) {
@@ -269,7 +291,8 @@ export function createVerificationNodes(dependencies: Dependencies) {
         const stopped = stopResearchSupplement(coverage);
         if (stopped.deliverable) {
           const reviewKey = state.researchReview + ':user-stop';
-          await saveResearchReview(reviewKey, { ...coverage, ...stopped });
+          await saveResearchReview(reviewKey, { ...coverage, ...stopped,
+            challenges: coverage.challenges?.map(c => c.suggestion === 'research' ? skipChallenge(c, '用户已停止检索。') : c) });
           const key = state.verification + ':user-stop';
           const verified: StoredVerification = {
             candidate_version: report.candidate_version, claims: report.claims, passed: true, research_review_key: reviewKey,

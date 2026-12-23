@@ -17,6 +17,23 @@ import { AgentExecutionError } from "../agent-execution.js";
 import { graphFingerprint, V2_POLICY, RESEARCH_FORMAT_POLICY, RESEARCH_RECOVERY_FORMAT_POLICY } from './graph-policy.js';
 import type { WritingSkillSnapshot } from '../writing-skills.types.js';
 
+// Apply at both boundaries. Existing event rows predate the separation of progress and source material.
+export function progressPayload(event: string, data: Record<string, any>, research: boolean): Record<string, any> {
+  const { run_id, seq, status, candidate_version } = data;
+  if (event === 'research_coverage') {
+    // Older panels call items.map before fetching the authorized details.
+    return { run_id, seq, status, candidate_version, items: [], deliverable: data.deliverable, completeness: data.completeness,
+      challenge_count: data.challenges?.length ?? data.challenge_count ?? 0, has_details: true };
+  }
+  if (event === 'step' && /^(?:verification_research_|supplement_*$)/u.test(data.id ?? '')) {
+    return { run_id, seq, status, id: data.id, description: '补充检索与核实' };
+  }
+  if (research && event === 'verification') {
+    return { run_id, seq, status, candidate_version, issue_count: data.issues?.length ?? data.issue_count ?? 0 };
+  }
+  return data;
+}
+
 export const GRAPH_TERMINAL = [
   "awaiting_review",
   "completed",
@@ -385,7 +402,7 @@ export class AgentRunRepository {
       const seq = run.last_seq + 1;
       await manager.query(
         "INSERT INTO agent_run_events(run_id,seq,event,payload) VALUES(?,?,?,?)",
-        [id, seq, event, JSON.stringify({ ...data, run_id: id, seq })],
+        [id, seq, event, JSON.stringify(progressPayload(event, { ...data, run_id: id, seq }, !!run.payload.research_workflow))],
       );
       await manager.query("UPDATE agent_runs SET last_seq=? WHERE run_id=?", [
         seq,
@@ -394,14 +411,14 @@ export class AgentRunRepository {
     });
   }
 
-  async events(id: string, after: number) {
+  async events(id: string, after: number, research = false) {
     const rows = await this.db.query<any>(
       "SELECT seq,event,payload FROM agent_run_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT 200",
       [id, after],
     );
     return rows.map((r) => ({
       event: r.event as string,
-      data: json(r.payload),
+      data: progressPayload(r.event, json(r.payload), research),
     }));
   }
 

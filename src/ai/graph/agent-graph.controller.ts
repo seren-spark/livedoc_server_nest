@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Post,
   Param,
   Query,
@@ -62,6 +63,7 @@ export class AgentGraphController {
   @Get(":id") get(@Param("id") id: string, @CurrentAccess() c: AccessContext) {
     return this.service.get(id, c);
   }
+  @Header('Cache-Control', 'private, no-store')
   @Get(':id/research') research(@Param('id') id: string, @CurrentAccess() c: AccessContext,
     @Query('question_id') question?: string, @Query('offset') offset?: string, @Query('limit') limit?: string) {
     return this.service.research(id, c, question, Number(offset ?? 0), Number(limit ?? 10));
@@ -116,7 +118,7 @@ export class AgentGraphController {
     try {
       while (!closed) {
         const run = await this.service.repository.get(id, c);
-        const batch = await this.service.repository.events(id, last);
+        const batch = await this.service.repository.events(id, last, !!run.payload.research_workflow);
         if (
           batch.some((event) =>
             ["plan", "waiting_input", "step", "reflection", 'research_brief', 'research_progress', 'research_section', 'research_coverage', 'research_supplement'].includes(

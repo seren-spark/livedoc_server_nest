@@ -13,7 +13,7 @@ import { type GraphRuntime } from './graph-runtime.js';
 
 import { supplementGain } from '../research-policy.js';
 import { checkComparison } from '../research-comparison.js';
-import { planChallenge } from '../research-challenges.js';
+import { activeChallenge, planChallenge } from '../research-challenges.js';
 
 type Dependencies = Pick<
   GraphRuntime,
@@ -144,25 +144,26 @@ export function createDeliveryNodes(dependencies: Dependencies) {
             : undefined;
         const stalled = stalledResearchQuestions(state.researchSupplements ?? [], dependencies);
         const comparison = researchSkill?.skill.skill_id === 'builtin-technical-comparison';
-        const challengeSelection = comparison && researchSkill.skill.revision === 2 && state.candidateVersion === 0 &&
+        const challengeSelection = comparison && [2, 3].includes(researchSkill.skill.revision) && state.candidateVersion === 0 &&
           (result.result.kind === 'document' || result.result.kind === 'answer');
-        const eligibleQuestionIds =
-          (recoveryV2 || challengeSelection) &&
-          !supplementBlock(
-            state,
-            researchChapterCount(request, researchSkill!, brief, result.result),
-            verificationRequestEstimate(
-              {
-                candidate: result.result,
-                candidate_version: state.candidateVersion,
-                request: environment(state).request,
-                citations: observed.citations,
-                evidence: observed.evidence,
-              },
-              RESEARCH_BATCH_CHARS,
-            ),
-            true,
-          )
+        const history = previous?.challenges && previous.candidate_version < state.candidateVersion ? previous : undefined;
+        const followUp = comparison && researchSkill.skill.revision === 3 ? activeChallenge(history) : undefined;
+        const blocked = (recoveryV2 || challengeSelection) && supplementBlock(
+          state,
+          researchChapterCount(request, researchSkill!, brief, result.result),
+          verificationRequestEstimate(
+            {
+              candidate: result.result,
+              candidate_version: state.candidateVersion,
+              request: environment(state).request,
+              citations: observed.citations,
+              evidence: observed.evidence,
+            },
+            RESEARCH_BATCH_CHARS,
+          ),
+          true,
+        );
+        const eligibleQuestionIds = (recoveryV2 || challengeSelection) && !blocked
             ? brief.questions.filter((question) => !stalled.has(question.id)).map((question) => question.id)
             : [];
         const canResearch = run.control?.research_mode === 'stop_search' ? false : recoveryV2
@@ -185,13 +186,21 @@ export function createDeliveryNodes(dependencies: Dependencies) {
               }
             : undefined,
           challengeSelection,
+          followUp,
         );
         const checked = comparison
           ? checkComparison(researchSkill.inputs, result, report) : report;
-        const history = previous?.challenges && previous.candidate_version < state.candidateVersion ? previous : undefined;
         const hasSources = Boolean(request.knowledge_scope || request.allow_web || request.references.length);
+        const skipReason = run.control?.research_mode === 'stop_search' ? '用户已停止检索。'
+          : blocked === 'budget' ? '剩余预算不足以补查并复验。'
+          : blocked === 'round_limit' || (!canResearch && state.trace.supplement_count) ? '已达到补查上限。' : undefined;
+        const planned = planChallenge(checked, canResearch && hasSources && eligibleQuestionIds.length > 0,
+          recoveryV2 ? eligibleQuestionIds : undefined, skipReason);
+        // Revision 2 never asks for a final verdict. Retain its original suggestion-only display.
+        if (researchSkill?.skill.revision === 2 && planned.challenges)
+          planned.challenges = planned.challenges.map(({ outcome: _outcome, ...challenge }) => challenge);
         await saveResearchReview(reportKey, {
-          ...planChallenge(checked, canResearch && hasSources && eligibleQuestionIds.length > 0, recoveryV2 ? eligibleQuestionIds : undefined),
+          ...planned,
           ...(history ? { challenges: history.challenges } : {}),
           gain: supplementGain(previous, checked),
           source_keys: [

@@ -1,6 +1,6 @@
 import { RESEARCH_LIMITS } from './research-policy.js';
-import { validateChallenges } from './research-challenges.js';
-import { COMPARISON_CHALLENGE_PROMPT, COMPARISON_CHALLENGE_VERSION } from './research-prompts.js';
+import { parseChallengeVerdict, validateChallenges, type ComparisonChallenge } from './research-challenges.js';
+import { CHALLENGE_VERDICT_PROMPT, CHALLENGE_VERDICT_VERSION, COMPARISON_CHALLENGE_PROMPT, COMPARISON_CHALLENGE_VERSION } from './research-prompts.js';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { AgentExecutionError } from './agent-execution.js';
@@ -91,14 +91,18 @@ export class ResearchWritingService {
     return validateBrief({ ...value, report_format: selected.data ?? inferred.data ?? 'overview' });
   }
   async review(brief: ResearchBrief, candidate: WorkerOutput, dependencies: Record<string, WorkerOutput>, version: number,
-    canResearch: boolean, turn: ResearchTurn, feedback?: RecoveryFeedback, challengeSelection = false): Promise<ResearchReview> {
+    canResearch: boolean, turn: ResearchTurn, feedback?: RecoveryFeedback, challengeSelection = false,
+    followUp?: ComparisonChallenge): Promise<ResearchReview> {
     try {
       const coveragePrompt = feedback ? RESEARCH_RECOVERY_COVERAGE : RESEARCH_PROMPTS.coverage;
       const coverageVersion = feedback ? RESEARCH_RECOVERY_PROMPT_VERSION : RESEARCH_PROMPT_VERSION;
       const prompt = brief.report_format ? withResearchReportGuidance(coveragePrompt, brief.report_format) +
         '检查文稿是否满足上述组织要求。结构实质影响阅读或违反用户明确要求时选择 repair，无需要求固定标题。' : coveragePrompt;
       const promptVersion = brief.report_format ? `${coverageVersion}+${RESEARCH_REPORT_FORMAT_VERSION}` : coverageVersion;
-      const response = await turn(json('research_coverage', challengeSelection ? prompt + COMPARISON_CHALLENGE_PROMPT : prompt, {
+      const extra = challengeSelection ? COMPARISON_CHALLENGE_PROMPT : followUp ? CHALLENGE_VERDICT_PROMPT : '';
+      const extraVersion = challengeSelection ? COMPARISON_CHALLENGE_VERSION : followUp ? CHALLENGE_VERDICT_VERSION : '';
+      const response = await turn(json('research_coverage', prompt + extra, {
+        ...(followUp ? { initial_challenge: { question_id: followUp.question_id, claim: followUp.claim, check: followUp.check } } : {}),
         brief, candidate: candidate.result, candidate_version: version, can_research: canResearch,
         evidence: candidate.evidence.map(([id, content]) => ({ id, content })),
         research_notes: Object.fromEntries(Object.entries(dependencies).map(([id, output]) => [id, output.research_notes ?? output.handoff])),
@@ -108,12 +112,13 @@ export class ResearchWritingService {
             .map(({ question_id, status, reason, gap_declared }) => ({ question_id, status, reason, gap_declared })),
         } } : {}),
       }), this.options('coverage', 'research_coverage', 4000,
-        challengeSelection ? `${promptVersion}+${COMPARISON_CHALLENGE_VERSION}` : promptVersion));
+        extraVersion ? `${promptVersion}+${extraVersion}` : promptVersion));
       const value = parseModelJson(response.content ?? '');
-      const { challenges, ...coverage } = value;
-      const report = validateResearchReview(challengeSelection ? coverage : value, brief, candidate.result, version,
+      const { challenges, challenge_verdict, ...coverage } = value;
+      const report = validateResearchReview(challengeSelection || followUp ? coverage : value, brief, candidate.result, version,
         candidate.citations.map(c => c.id), Boolean(feedback));
       if (challengeSelection && Array.isArray(challenges)) report.challenges = validateChallenges(challenges, report, candidate);
+      if (followUp) report.challenge_verdict = parseChallengeVerdict(challenge_verdict);
       return report;
     } catch (error) { this.unavailable(error); }
   }
@@ -129,7 +134,7 @@ export class ResearchWritingService {
       const response = await turn(json('research_repair', withResearchReportGuidance(RESEARCH_PROMPTS.repair, brief.report_format) + instruction, {
         query: request.query, brief, candidate: scoped,
         quality_report: audit?.coverage?.challenges
-          ? { ...audit, coverage: { ...audit.coverage, challenges: undefined } } : report,
+          ? { ...audit, coverage: { ...audit.coverage, challenges: undefined, challenge_verdict: undefined } } : report,
         evidence: candidate.evidence.map(([id, content]) => ({ id, content })),
       }), this.options('writer', 'research_repair', 6000, brief.report_format ? RESEARCH_REPORT_FORMAT_VERSION : undefined));
       const revised = validateAgentResult(parseModelJson(response.content ?? ''), request, new Set(candidate.citations.map(c => c.id)));
@@ -161,18 +166,21 @@ export class ResearchWritingService {
       const sources = related.size ? candidate.evidence.filter(([id]) => related.has(id)) : candidate.evidence;
       const evidence = (input.preview ? input.preview(sources, `${section.title}\n${brief.questions.filter(q => section.question_ids.includes(q.id)).map(q => q.text).join('\n')}`) : sources)
         .map(([id, content]) => ({ id, content }));
-      const fingerprint = contentHash({ brief, section, evidence, prompt: promptVersion });
-      const key = `research:chapter:${section.id}:${fingerprint}`;
+      const messages = json('research_section', withResearchReportGuidance(RESEARCH_PROMPTS.section, brief.report_format),
+        { brief, section, evidence, notes });
+      const options = this.options('writer', 'research_section', RESEARCH_LIMITS.sectionTokens, promptVersion);
+      const fingerprint = contentHash({ messages, options });
+      const key = `research:chapter:${fingerprint}`;
       let chapter = await load(key);
       if (!chapter) {
         emit('research_section', { section_id: section.id, title: section.title, status: 'writing' });
-        const result = await turn(json('research_section', withResearchReportGuidance(RESEARCH_PROMPTS.section, brief.report_format), { brief, section,
-          evidence: evidence.map(e => ({ ...e, content: e.content })),
-          notes,
-        }), this.options('writer', 'research_section', RESEARCH_LIMITS.sectionTokens, promptVersion));
+        const result = await turn(messages, options);
         chapter = { ...artifactSchema.parse(parseModelJson(result.content ?? '')), title: section.title };
         if (chapter.citation_ids.some((id: string) => !available.has(id))) throw new Error('章节引用未交付的证据');
         signal.throwIfAborted(); await save(key, chapter);
+      } else {
+        chapter = artifactSchema.parse(chapter);
+        if (chapter.citation_ids.some((id: string) => !available.has(id))) throw new Error('缓存章节引用未交付的证据');
       }
       emit('research_section', { section_id: section.id, title: section.title, status: 'done' });
       chapters.push(chapter);

@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { StateGraph, START, END, Send } from '@langchain/langgraph';
 import { AppConfig } from '../../config/app-config.js';
+import { RetrievalService } from '../../retrieval/retrieval.service.js';
 import type { AccessContext } from '../../common/types.js';
 import { DocumentAgentService } from '../document-agent.service.js';
 import { AgentRuntimeService } from '../agent-runtime.service.js';
@@ -41,6 +42,7 @@ export class AgentGraphWorkflow {
     private readonly wiki: WikiService,
     private readonly config: AppConfig,
     private readonly auth: AuthService,
+    private readonly retrieval: RetrievalService,
   ) {}
 
   async build(run: GraphRun, context: AccessContext, signal: AbortSignal, deadline?: number) {
@@ -56,6 +58,7 @@ export class AgentGraphWorkflow {
         wiki: this.wiki,
         config: this.config,
         auth: this.auth,
+        retrieval: this.retrieval,
       },
       run,
       context,

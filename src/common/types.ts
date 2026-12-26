@@ -91,6 +91,7 @@ export interface RetrievalDebug {
 }
 
 export interface RetrievalTrace {
+  evidence_reuse?: 'exact' | 'semantic' | 'shared' | 'miss';
   trace_id: string;
   mode: RetrievalMode;
   rewritten_query: string;

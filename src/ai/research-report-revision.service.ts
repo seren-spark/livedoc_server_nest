@@ -20,9 +20,11 @@ import { DocumentAgentService } from './document-agent.service.js';
 import type { AgentCitation } from './document-agent.types.js';
 import { contentHash, type ResearchBrief, type ResearchReview } from './research-writing.js';
 import { ResearchReportWriterService } from './research-report-writer.service.js';
+import { fragmentIndex, type FragmentIndexes } from './evidence-fragments.js';
 import { applyReportGap, locateReportGap, reportGaps, type ReportGap } from './research-report-revision.js';
 import {
   claimImpact,
+  upstreamChanged,
   paragraphHash,
   originalTargets,
   trackParagraph,
@@ -37,6 +39,7 @@ interface SavedReport {
   tracking?: boolean;
 }
 interface Revision {
+  upstream?: ReportTarget['upstream'];
   claims?: ReportTarget['claims'];
   target_id?: string;
   changes?: { title: string; from: number; to: number }[];
@@ -56,7 +59,7 @@ interface RevisionRow {
 }
 
 function preview(revision: Revision, revisionId: string, version: number) {
-  const { gap, snapshot: _snapshot, target_id: _target, claims: _claims, ...visible } = revision;
+  const { gap, snapshot: _snapshot, target_id: _target, claims: _claims, upstream: _upstream, ...visible } = revision;
   return {
     ...visible,
     revision_id: revisionId,
@@ -125,7 +128,12 @@ export class ResearchReportRevisionService {
       runId, `verification:${delivery.candidate_version}`,
     );
     const claims = verified?.passed && verified.candidate_version === delivery.candidate_version ? verified.claims : [];
-    const targets = originalTargets(id, delivery.result.markdown, brief, coverage, citations, claims);
+    const indexes: FragmentIndexes = new Map();
+    for (const c of citations as AgentCitation[]) {
+      if (c.kind === 'document' && c.doc_id && c.doc_id !== id && !indexes.has(c.doc_id))
+        indexes.set(c.doc_id, fragmentIndex(await this.documents.getAccessible(c.doc_id, context)));
+    }
+    const targets = originalTargets(id, delivery.result.markdown, brief, coverage, citations, claims, indexes);
     await this.db.transaction(async (manager) => {
       const payload = JSON.stringify({ brief, gaps, tracking: true } satisfies SavedReport);
       const inserted = await manager.query(
@@ -233,6 +241,7 @@ export class ResearchReportRevisionService {
       [document.doc_id],
     );
     const versions = new Map<string, number>();
+    const indexes: FragmentIndexes = new Map();
     const changed = new Set<string>();
     const inaccessible = new Set<string>();
     for (const row of rows) {
@@ -240,6 +249,7 @@ export class ResearchReportRevisionService {
         try {
           const source = await this.documents.getAccessible(row.source_id, context);
           versions.set(row.source_id, source.document_version);
+          indexes.set(row.source_id, fragmentIndex(source));
         } catch (error) {
           if (!(error instanceof HttpException && [403, 404, 410].includes(error.getStatus()))) throw error;
           versions.set(row.source_id, 0);
@@ -256,7 +266,8 @@ export class ResearchReportRevisionService {
       const { gap } = target;
       const info = { target_id: targetId, section: gap.section, question: gap.question,
         ...(!inaccessible.has(targetId) && target.claims?.length ? {
-          claim_count: target.claims.length, affected_count: claimImpact(target, versions).affected.length,
+          claim_count: target.claims.length, affected_count: upstreamChanged(target, versions, indexes)
+            ? target.claims.length : claimImpact(target, versions, indexes).affected.length,
         } : {}) };
       if (inaccessible.has(targetId)) {
         updates.push({ ...info, state: 'unavailable' });
@@ -363,6 +374,26 @@ export class ResearchReportRevisionService {
     const document = await this.document(id, context);
     const report = await this.saved(id);
     if (!report || document.document_version !== version) throw new ConflictException('报告已变化');
+    let dependencyChanged = false;
+    if (target.upstream?.length) {
+      const indexes: FragmentIndexes = new Map();
+      for (const { id: sourceId } of target.upstream) {
+        if (indexes.has(sourceId)) continue;
+        const doc = await this.documents.getAccessible(sourceId, context);
+        if (doc.document_version !== versions.get(sourceId)) throw new ConflictException('依赖资料已变化');
+        indexes.set(sourceId, fragmentIndex(doc));
+      }
+      if (upstreamChanged(target, versions, indexes)) {
+        dependencyChanged = true;
+        // Re-evaluate dependent conclusions against the changed original sources, never generated upstream prose.
+        const sources = new Map(target.sources.map(s => [s.id, s.version]));
+        for (const ref of target.upstream) {
+          if (versions.get(ref.id) !== ref.version) sources.set(ref.id, ref.version);
+        }
+        if (sources.size > 3) throw new UnprocessableEntityException('依赖资料超过自动复核范围');
+        target = { ...target, sources: [...sources].map(([id, version]) => ({ id, version })) };
+      }
+    }
     const block = locateReportGap(document, target.gap);
     if (
       !block ||
@@ -372,6 +403,9 @@ export class ResearchReportRevisionService {
       target.blockHash !== paragraphHash(document, block)
     )
       throw new UnprocessableEntityException('请人工复核段落');
+    // An upstream-only edit was already checked against every inherited fragment above.
+    if (!dependencyChanged && target.upstream?.some(s => versions.get(s.id) !== s.version) &&
+      target.sources.every(s => versions.get(s.id) === s.version)) return null;
     return this.generate(
       document,
       report,
@@ -379,7 +413,7 @@ export class ResearchReportRevisionService {
       block.text,
       target.sources.map((s) => s.id),
       context,
-      { targetId, target, versions },
+      { targetId, target, versions, dependencyChanged },
     );
   }
 
@@ -390,7 +424,7 @@ export class ResearchReportRevisionService {
     before: string,
     sourceIds: string[],
     context: AccessContext,
-    watch?: { targetId: string; target: ReportTarget; versions: Map<string, number> },
+    watch?: { targetId: string; target: ReportTarget; versions: Map<string, number>; dependencyChanged: boolean },
   ) {
     const id = document.doc_id;
     const started = Date.now();
@@ -420,6 +454,7 @@ export class ResearchReportRevisionService {
         context,
         signal,
         target: watch?.target,
+        dependencyChanged: watch?.dependencyChanged,
       });
       if (!draft) return null;
       await this.agent.validateGraphSources(draft.citations, [], context);
@@ -431,7 +466,8 @@ export class ResearchReportRevisionService {
         snapshot: fingerprint(document),
         before,
         ...draft,
-        ...(watch ? { target_id: watch.targetId, changes } : {}),
+        ...(watch ? { target_id: watch.targetId, changes,
+          upstream: watch.target.upstream?.map(s => ({ ...s, version: watch.versions.get(s.id)! })) } : {}),
         elapsed_ms: Date.now() - started,
       };
       // A background check publishes the revision and target in the same fenced transaction.
@@ -461,7 +497,8 @@ export class ResearchReportRevisionService {
       );
       if (!row) throw new NotFoundException('修订不存在或已过期');
       const revision = json<Revision>(row.payload);
-      const ids = [...new Set([id, ...revision.citations.map((citation) => citation.doc_id!)])].sort();
+      const ids = [...new Set([id, ...revision.citations.map((citation) => citation.doc_id!),
+        ...(revision.upstream ?? []).map(s => s.id)])].sort();
       await manager.query(
         `SELECT doc_id FROM knowledge_documents WHERE doc_id IN (${ids.map(() => '?').join(',')}) ORDER BY doc_id FOR UPDATE`,
         ids,
@@ -474,10 +511,12 @@ export class ResearchReportRevisionService {
         fingerprint(document) !== revision.snapshot
       )
         throw new ConflictException('正文已变化，请重新生成修订');
-      for (const citation of revision.citations) {
-        const source = await this.documents.getAccessible(citation.doc_id!, context, manager);
-        if (source.document_version !== citation.version) throw new ConflictException('新增资料版本已变化，请重新核验');
-      }
+      const sources = new Map<string, DocumentRecord>();
+      for (const sourceId of ids) if (sourceId !== id)
+        sources.set(sourceId, await this.documents.getAccessible(sourceId, context, manager));
+      if (revision.citations.some(c => sources.get(c.doc_id!)?.document_version !== c.version) ||
+        revision.upstream?.some(s => sources.get(s.id)?.document_version !== s.version))
+        throw new ConflictException('新增资料版本已变化，请重新核验');
       if (revision.target_id) {
         const [pending] = await manager.query(
           "SELECT target_id FROM research_report_targets WHERE doc_id=? AND target_id=? AND state='ready' AND revision_id=? FOR UPDATE",
@@ -497,6 +536,7 @@ export class ResearchReportRevisionService {
         manager,
       );
       const accepted = adoptedTarget(id, revision);
+      if (accepted && revision.upstream) accepted.upstream = revision.upstream;
       if (accepted) await trackParagraph(manager, updated, accepted, revision.target_id);
       await manager.query('UPDATE research_report_revisions SET adopted_version=? WHERE revision_id=?', [
         updated.document_version,

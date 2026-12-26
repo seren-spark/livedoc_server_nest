@@ -50,11 +50,14 @@ type Dependencies = Pick<
   | 'runtime'
   | 'supervisor'
   | 'verifier'
+  | 'retrieval'
+  | 'context'
   | 'researchWriter'
 >;
 
 export function createVerificationNodes(dependencies: Dependencies) {
   const {
+    retrieval, context,
     id,
     run,
     generation,
@@ -285,6 +288,11 @@ export function createVerificationNodes(dependencies: Dependencies) {
         ...(researchQuestionIds.length ? { research_question_ids: researchQuestionIds } : {}),
       };
       await repo.saveArtifact(id, generation, key, result);
+      if (research && result.passed) {
+        const supported = new Set(result.claims.filter(c => c.status === 'supported').flatMap(c => c.citation_ids));
+        retrieval.markSupportedEvidence(context, new Set(observed.citations.filter(c =>
+          c.kind === 'document' && supported.has(c.id)).map(c => c.id)));
+      }
       return publishVerification(key, result);
     }),
     recover_candidate: wrap('recover_candidate', async (state: State) => {

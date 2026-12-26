@@ -1051,6 +1051,10 @@ export class DocumentAgentToolsService {
       }
     }
     signal.throwIfAborted();
+    // Refresh scope metadata for each lookup, including resumed tasks. Never trust a saved task snapshot here.
+    const fingerprint = input.environment.features?.research_writing && this.documents.knowledgeFingerprint
+      ? await this.documents.knowledgeFingerprint(scope, context) : undefined;
+    signal.throwIfAborted();
     const result = await this.retrieval.searchWithTrace(
       {
         query: partialCoverage
@@ -1062,6 +1066,7 @@ export class DocumentAgentToolsService {
         context: request.query,
       } as any,
       context,
+      undefined, 'original', 0, fingerprint,
     );
     signal.throwIfAborted();
     for (const c of result.citations) observe(`kb-${c.citation_id}`, c.content);

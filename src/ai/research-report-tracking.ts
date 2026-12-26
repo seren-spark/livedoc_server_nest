@@ -7,16 +7,18 @@ import { locateReportGap, textBlocks, type ReportGap } from './research-report-r
 import type { ResearchBrief, ResearchReview } from './research-writing.js';
 
 import type { VerificationClaim } from './evidence-verification.service.js';
+import type { EvidenceFragment, FragmentIndexes } from './evidence-fragments.js';
 
 export interface TrackedClaim {
   id: string;
   text: string;
   sourceIds: string[];
+  fragments?: EvidenceFragment[];
 }
 
 // Only accept positions from the verified candidate. Never infer dependencies from edited prose.
 export function verifiedDependencies(markdown: string, claims: VerificationClaim[], citations: AgentCitation[],
-  start = 0, end = markdown.length): TrackedClaim[] {
+  start = 0, end = markdown.length, indexes?: FragmentIndexes): TrackedClaim[] {
   const refs = new Map(citations.map(c => [c.id, c]));
   return claims.slice().sort((a, b) => a.location.start - b.location.start).flatMap(claim => {
     const loc = claim.location;
@@ -27,16 +29,31 @@ export function verifiedDependencies(markdown: string, claims: VerificationClaim
     let text = claim.text;
     for (const id of refs.keys()) text = text.replaceAll(`[${id}]`, '');
     text = text.trim();
-    return text ? [{ id: claim.id, text, sourceIds: [...new Set(links.map(c => c!.doc_id!))] }] : [];
+    const fragments = links.flatMap(c => indexes?.get(c!.doc_id!)?.bind(c!, text) ?? []);
+    return text ? [{ id: claim.id, text, sourceIds: [...new Set(links.map(c => c!.doc_id!))],
+      ...(fragments.length === links.length ? { fragments } : {}) }] : [];
   });
 }
 
-export function claimImpact(target: ReportTarget, versions: Map<string, number>) {
+export function claimImpact(target: ReportTarget, versions: Map<string, number>, indexes?: FragmentIndexes) {
   const changed = new Set(target.sources.filter(s => versions.get(s.id) !== s.version).map(s => s.id));
+  const indirect = indexes && upstreamChanged(target, versions, indexes);
   const affected: TrackedClaim[] = [], preserved: TrackedClaim[] = [];
-  for (const claim of target.claims ?? [])
-    (claim.sourceIds.some(id => changed.has(id)) ? affected : preserved).push(claim);
-  return { affected, preserved };
+  const relocated: EvidenceFragment[] = [];
+  for (const claim of target.claims ?? []) {
+    const dirty = claim.sourceIds.filter(id => changed.has(id));
+    const anchors = claim.fragments?.filter(f => dirty.includes(f.doc_id)) ?? [];
+    const matches = anchors.flatMap(f => indexes?.get(f.doc_id)?.locate(f) ?? []);
+    if (indirect || dirty.some(id => !anchors.some(f => f.doc_id === id)) || matches.length !== anchors.length)
+      affected.push(claim);
+    else {
+      preserved.push(claim);
+      relocated.push(...matches);
+    }
+  }
+  const unchanged = !indirect && !!target.complete_edges && !!changed.size && !affected.length &&
+    [...changed].every(id => relocated.some(f => f.doc_id === id));
+  return { affected, preserved, relocated, unchanged };
 }
 
 // Unaffected statements must survive in order. Refuse ambiguous edits instead of guessing.
@@ -59,6 +76,8 @@ export function preservesClaims(answer: string, preserved: TrackedClaim[], verif
 }
 
 export interface ReportTarget {
+  complete_edges?: boolean;
+  upstream?: { id: string; version: number; fragments?: EvidenceFragment[] }[];
   watch_attempts?: number;
   claims?: TrackedClaim[];
   gap: ReportGap;
@@ -97,6 +116,7 @@ export function originalTargets(
   coverage: ResearchReview,
   citations: AgentCitation[],
   claims: VerificationClaim[] = [],
+  indexes?: FragmentIndexes,
 ) {
   const targets: ReportTarget[] = [];
   for (const block of textBlocks(markdown)) {
@@ -126,12 +146,39 @@ export function originalTargets(
     };
     const target = targetFor(gap, original.trim(), refs, reportId, items.length !== 1);
     if (target) {
-      const mapped = verifiedDependencies(markdown, claims, refs, block.start, block.end);
+      const mapped = verifiedDependencies(markdown, claims, refs, block.start, block.end, indexes);
       if (mapped.length) target.claims = mapped;
+      target.complete_edges = completeEdges(target, refs);
       targets.push(target);
     }
   }
+  // Materialize transitive dependencies in the existing document-to-target reverse index.
+  for (const target of targets) {
+    const sections = new Set([target.gap.sectionId]);
+    for (const section of [...brief.sections].reverse()) {
+      if (sections.has(section.id)) for (const parent of section.depends_on ?? []) sections.add(parent);
+    }
+    sections.delete(target.gap.sectionId);
+    const upstream = targets.filter(t => sections.has(t.gap.sectionId)).flatMap(t =>
+      t.sources.map(s => ({ ...s, ...(t.complete_edges ? {
+        fragments: t.claims!.flatMap(c => c.fragments!.filter(f => f.doc_id === s.id)),
+      } : {}) })));
+    if (upstream.length) target.upstream = upstream;
+  }
   return targets;
+}
+
+export function upstreamChanged(target: ReportTarget, versions: Map<string, number>, indexes: FragmentIndexes) {
+  return target.upstream?.some(s => versions.get(s.id) !== s.version &&
+    (!s.fragments?.length || !s.fragments.every(f => indexes.get(s.id)?.locate(f)))) ?? false;
+}
+
+function completeEdges(target: ReportTarget, refs: AgentCitation[]) {
+  const claims = target.claims ?? [];
+  const normalize = (s: string) => s.replace(/\s+/gu, '');
+  return !!claims.length && normalize(claims.map(c => c.text).join('')) === normalize(target.original) &&
+    claims.every(c => c.fragments?.length) && refs.every(c =>
+      claims.some(item => item.fragments?.some(f => f.doc_id === c.doc_id && f.version === c.version && f.citation === c.id)));
 }
 
 export function adoptedTarget(
@@ -143,6 +190,7 @@ export function adoptedTarget(
     .replace(/\s+/gu, ' ');
   const target = targetFor({ ...revision.gap, anchor }, revision.answer, revision.citations, reportId);
   if (target && revision.claims?.length) target.claims = revision.claims;
+  if (target) target.complete_edges = completeEdges(target, revision.citations);
   return target;
 }
 
@@ -181,11 +229,12 @@ export async function trackParagraph(
     'INSERT INTO research_report_targets(target_id,doc_id,payload,report_version,next_check) VALUES(?,?,?,?,UTC_TIMESTAMP(6))',
     [id, reportId, JSON.stringify(target), version],
   );
-  for (const source of target.sources)
+  const watched = new Map([...(target.upstream ?? []), ...target.sources].map(s => [s.id, s.version]));
+  for (const [sourceId, sourceVersion] of watched)
     await manager.query('INSERT INTO research_report_sources(target_id,source_id,checked_version) VALUES(?,?,?)', [
       id,
-      source.id,
-      source.version,
+      sourceId,
+      sourceVersion,
     ]);
 }
 

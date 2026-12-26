@@ -1,4 +1,5 @@
 import { selectEvidence } from './evidence-selection.js';
+import { evidenceScope, ResearchEvidenceCache } from './research-evidence-cache.js';
 import { prepareEmbeddingChunks } from './embedding-chunks.js';
 import { Injectable, Optional } from "@nestjs/common";
 import { ArticleRepository } from '../articles/article.repository.js';
@@ -30,6 +31,10 @@ type ExpansionSource = RetrievalTrace["expansion_source"];
 
 @Injectable()
 export class RetrievalService {
+  private readonly evidenceCache = new ResearchEvidenceCache();
+  markSupportedEvidence(context: AccessContext, ids: Set<string>) {
+    this.evidenceCache.markSupported(context, ids);
+  }
   constructor(
     private readonly config: AppConfig,
     private readonly embeddings: EmbeddingService,
@@ -85,9 +90,10 @@ export class RetrievalService {
     queryVariants?: string[],
     expansionSource: ExpansionSource = "original",
     preprocessingMs = 0,
+    fingerprint?: string,
   ): Promise<{ citations: Citation[]; trace: RetrievalTrace; retrieval_debug?: RetrievalDebug }> {
     return this.searchAuthorizedWithTrace(request, context, queryVariants, expansionSource, preprocessingMs,
-      async hits => this.catalog ? this.catalog.readableHits(hits, context) : hits);
+      async hits => this.catalog ? this.catalog.readableHits(hits, context, fingerprint ? request.scope : undefined) : hits, false, fingerprint);
   }
 
   /** Internal derived-knowledge entry: provenance is checked before reranking or compression. */
@@ -98,7 +104,7 @@ export class RetrievalService {
 
   private async searchAuthorizedWithTrace(request: SearchDto, context: AccessContext,
     queryVariants: string[] | undefined, expansionSource: ExpansionSource, preprocessingMs: number,
-    authorize: (hits: SearchHit[]) => Promise<SearchHit[]>, wikiOnly = false): Promise<{ citations: Citation[]; trace: RetrievalTrace; retrieval_debug?: RetrievalDebug }> {
+    authorize: (hits: SearchHit[]) => Promise<SearchHit[]>, wikiOnly = false, fingerprint?: string): Promise<{ citations: Citation[]; trace: RetrievalTrace; retrieval_debug?: RetrievalDebug }> {
     const totalStarted = performance.now();
     //prepareQueryVariants（查询变体准备）
     const preparedQueryVariants = prepareQueryVariants(
@@ -109,12 +115,24 @@ export class RetrievalService {
     const rewrittenQuery = preparedQueryVariants[0] ?? request.query;
     const retrievalStarted = performance.now();
     //多查询检索
-    const { denseHits, keywordHits, candidateHits } = await this.retrieveMultiQuery(
-      request,
-      context,
-      preparedQueryVariants,
-      wikiOnly,
-    );
+    const limit = Math.max(request.top_k * 4, 20);
+    const reused = fingerprint && this.catalog && !wikiOnly && request.mode === 'hybrid' &&
+      request.rerank !== false && preparedQueryVariants.length === 1
+      ? await this.evidenceCache.retrieve({
+          scope: evidenceScope(context, request.scope, fingerprint, limit), query: rewrittenQuery,
+          embed: () => this.embeddings.embed(rewrittenQuery),
+          dense: vector => this.store.search(vector, context, request.scope, limit, this.config.similarityThreshold, false),
+          keyword: () => this.store.keywordSearch(rewrittenQuery, this.sparse.embedQuery(rewrittenQuery), context, request.scope, limit, false),
+          valid: async hits => {
+            const readable = await authorize(hits);
+            return readable.length === hits.length && (!this.articleDrafts ||
+              (await this.articleDrafts.filterHits(readable)).length === hits.length);
+          },
+        }) : undefined;
+    const { denseHits, keywordHits, candidateHits } = reused ? {
+      denseHits: reused.dense, keywordHits: reused.keyword,
+      candidateHits: rrfFuseMany([['dense', reused.dense], ['keyword', reused.keyword]]),
+    } : await this.retrieveMultiQuery(request, context, preparedQueryVariants, wikiOnly);
     const retrievalMs = elapsedMs(retrievalStarted);
     const readableCandidates = await authorize(candidateHits);
     const rerankStarted = performance.now();
@@ -146,6 +164,7 @@ export class RetrievalService {
     // Wiki search selects pages; WikiService supplies the verified body and original evidence.
     const citations = wikiOnly ? uncompressedCitations : this.compressor.compress(uncompressedCitations, rewrittenQuery);
     const trace: RetrievalTrace = {
+      ...(reused ? { evidence_reuse: reused.reuse } : {}),
       trace_id: randomUUID().replaceAll("-", ""),
       mode: request.mode,
       rewritten_query: rewrittenQuery,

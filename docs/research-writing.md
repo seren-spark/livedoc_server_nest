@@ -100,6 +100,8 @@ npm run eval:research-writing -- --research-recovery-v2 --out evals/results/rese
 
 | 改造主题 | 当前状态 |
 | --- | --- |
+| [跨任务证据复用](research-evidence-reuse.md) | 研究任务合并相同召回，按权限和版本复用已核验的向量候选 |
+| [细粒度证据依赖图](research-source-updates.md#细粒度证据依赖图) | 从引用片段追踪到结论和依赖章节，更新时重新定位并复核 |
 | [研究任务并发与增量生成](research-incremental-execution.md) | 新建任务按依赖复用章节，并行核验，研究明细按请求合并查询与校验 |
 | [技术方案选型的初稿反证审查](technical-comparison-demo.md#初稿反证审查) | 记录质疑处理结果和证据，研究进度与授权明细分离 |
 | [研究任务控制、预算与失败恢复](research-task-controls.md) | 新任务动态估算检索额度，按证据缺口分配补查次数，旧任务按原策略恢复 |

@@ -4,6 +4,7 @@ import type { AccessContext } from '../common/types.js';
 import type { DocumentRecord } from '../documents/document.types.js';
 import type { ReportGap } from './research-report-revision.js';
 import { claimImpact, preservesClaims, verifiedDependencies } from './research-report-tracking.js';
+import { indexSources } from './evidence-fragments.js';
 import type { ReportTarget } from './research-report-tracking.js';
 import { AgentRuntimeService } from './agent-runtime.service.js';
 import { emptyUsage, type WorkerEnvironment } from './agent-runtime.types.js';
@@ -53,14 +54,30 @@ export class ResearchReportWriterService {
     context: AccessContext;
     signal: AbortSignal;
     target?: ReportTarget;
+    dependencyChanged?: boolean;
   }) {
     const { revisionId, document, brief, gap, before, sources, context, signal, target } = input;
     const id = document.doc_id;
     const sourceIds = sources.map((s) => s.doc_id);
-    const impactScope = target && claimImpact(target, new Map(sources.map(s => [s.doc_id, s.document_version])));
+    const indexes = indexSources(sources);
+    // The watcher checked inherited references before limiting the writer to at most three documents.
+    const impactScope = target && (input.dependencyChanged
+      ? { affected: target.claims ?? [], preserved: [], relocated: [], unchanged: false }
+      : claimImpact({ ...target, upstream: undefined }, new Map(sources.map(s => [s.doc_id, s.document_version])), indexes));
+    if (impactScope?.unchanged) return null;
     const focus = impactScope?.affected.map(c => c.text).join(' ').slice(0, 1200);
-    const available = sources.flatMap((source, index) =>
-      sourceExcerpts(source.content, focus ? gap.question + ' ' + focus : gap.question, 3000)
+    const available = sources.flatMap((source, index) => {
+      const query = focus ? gap.question + ' ' + focus : gap.question;
+      // Keep room for both the changed evidence and exact surviving quotes in a long document.
+      const preserved = new Map<number, { start: number; end: number; text: string }>();
+      let remaining = 3000;
+      for (const f of impactScope?.relocated ?? []) {
+        if (f.doc_id !== source.doc_id || preserved.has(f.start) || remaining - (f.end - f.start) < 2000) continue;
+        preserved.set(f.start, { start: f.start, end: f.end, text: source.content.slice(f.start, f.end) });
+        remaining -= f.end - f.start;
+      }
+      const fresh = sourceExcerpts(source.content, query, remaining);
+      return [...fresh, ...[...preserved.values()].filter(p => !fresh.some(e => e.start <= p.start && e.end >= p.end))]
         .filter((excerpt) => excerpt.text.trim())
         .map(
           (excerpt, part): AgentCitation => ({
@@ -74,8 +91,8 @@ export class ResearchReportWriterService {
             start_offset: excerpt.start,
             end_offset: excerpt.end,
           }),
-        ),
-    );
+        );
+    });
     if (!available.length) throw new UnprocessableEntityException('新增资料没有可核验的正文');
     const evidence = available.map(({ id, snippet }): [string, string] => [id, snippet!]);
     const usage = emptyUsage();
@@ -234,7 +251,7 @@ export class ResearchReportWriterService {
     if (!review.deliverable || review.completeness !== 'complete')
       throw new UnprocessableEntityException('新增资料仍未完整回答此问题');
 
-    const claims = verifiedDependencies(candidate.markdown, verification.claims, citations);
+    const claims = verifiedDependencies(candidate.markdown, verification.claims, citations, 0, candidate.markdown.length, indexes);
     if (impactScope && !preservesClaims(parsed.data.answer, impactScope.preserved, claims))
       throw new UnprocessableEntityException('未受影响的结论缺少原有依据，请人工复核');
     return { answer: parsed.data.answer, citations, usage, claims };

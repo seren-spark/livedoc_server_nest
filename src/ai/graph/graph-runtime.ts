@@ -30,6 +30,7 @@ import {
 } from './graph-state.js';
 
 interface GraphServices {
+  retrieval: import('../../retrieval/retrieval.service.js').RetrievalService;
   verifier: EvidenceVerificationService;
   researchWriter: ResearchWritingService;
   repo: AgentRunRepository;

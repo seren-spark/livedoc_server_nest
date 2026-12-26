@@ -5,6 +5,13 @@ const source: TaskEvidence = { citation: { id: 'read-a', title: '回滚资料', 
   start_offset: 40, end_offset: 80 }, content: '回滚窗口为48小时。\n\n```ts\nconst windowHours = 48;\n```' };
 
 describe('recoverable task evidence context', () => {
+  test('reserves preview space for both sides of a conflict', () => {
+    const rows = ['a', 'b', 'c'].map(id => ({ ...source, citation: { ...source.citation, id } }));
+    const selected = selectTaskEvidence(rows, '回滚', 10, 10, (text, _, n) => text.slice(0, n), text => text.length,
+      { stage: 'synthesis', handoffs: [{ coverage: 'conflicted', findings: [], missing: [],
+        conflicts: [{ description: '时间不一致', evidence_ids: ['b', 'c'] }] }] });
+    expect(selected.map(row => [row.citation.id, row.content.length])).toEqual([['b', 5], ['c', 5]]);
+  });
   test('keeps stable server source handles and paging outside the model summary', () => {
     const value = toolCompaction({ citation_id: 'read-a', content: source.content, offset: 40, next_offset: 80,
       missing: ['负责人未确认'], conflicts: [{ description: '日期冲突', evidence_ids: ['read-a'] }],

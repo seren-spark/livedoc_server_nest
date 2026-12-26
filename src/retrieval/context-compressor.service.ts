@@ -130,5 +130,6 @@ function sentenceScore(
   // - 80% 权重：query 覆盖率（句子命中了多少 query 关键词）
   // - 20% 权重：句子覆盖率（句子的关键词有多少被 query 命中）
   // - 5% 权重：位置权重（越靠前越重要）
-  return overlap * 0.8 + coverage * 0.2 + (1 / (index + 1)) * 0.05;
+  const qualifier = overlapCount && /\d|不得|不能|禁止|尚未|不支持|除非|\b(?:not|never|except)\b/iu.test(sentence) ? 0.06 : 0;
+  return overlap * 0.8 + coverage * 0.2 + (1 / (index + 1)) * 0.05 + qualifier;
 }

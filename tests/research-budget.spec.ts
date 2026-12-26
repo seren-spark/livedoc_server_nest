@@ -51,7 +51,11 @@ test('graph dispatch applies priorities to targeted work only on new policies an
         event: async (_id: string, _generation: number, _name: string, data: any) => events.push(data) },
       settings: { runtime: async () => ({}) },
       config: { agentMaxTotalTokens: 100000, agentMaxOutputTokens: 4000, agentMaxModelRequests: 30, agentFinalizationTokens: 8192 },
-      runtime: { runWorker: async ({ environment }: any) => environment.researchAllowance },
+      runtime: { runWorker: async ({ environment }: any) => {
+        environment.emit('tool_start', { name: 'mcp__private_server', task_id: 's' });
+        return { ...environment.researchAllowance, result: { kind: 'answer' },
+          usage: { ...emptyUsage(), prompt_tokens: 42 }, evidence: [['id', '私密原文']] };
+      } },
     };
     const graph = await createGraphRuntime(services as any, { graph_version: 'v2', payload: { policy, traces: [] },
       budget: emptyUsage() } as any, {} as any, new AbortController().signal, Date.now() + 90000);
@@ -64,6 +68,10 @@ test('graph dispatch applies priorities to targeted work only on new policies an
       expect(result).toMatchObject({ searches: 2, questions: [{ question_id: 'c', searches: 1 }, { question_id: 'b', searches: 1 }] });
     else expect(result).toMatchObject({ searches: 3 });
     expect(events[0]).not.toHaveProperty('questions');
+    const frames = events.filter(data => data.node_id === 'step:s');
+    expect(frames.map(data => data.status)).toEqual(['running', 'done']);
+    expect(frames[1]).toMatchObject({ tools: ['mcp'], prompt_tokens: 42, evidence_count: 1 });
+    expect(JSON.stringify(frames)).not.toMatch(/私密原文|private_server|补查/);
   }
 });
 

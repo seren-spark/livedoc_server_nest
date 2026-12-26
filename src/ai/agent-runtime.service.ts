@@ -442,10 +442,11 @@ export class AgentRuntimeService {
       const compressor = this.compressor;
       if (!compressor) throw new AgentExecutionError('CONTEXT_SERVICE_UNAVAILABLE', '资料上下文服务不可用', true);
       const full = [...evidence].filter(([id]) => citations.has(id)).map(([id, content]) => ({ citation: citations.get(id)!, content }));
-      const goal = `${request.query}\n${step?.description ?? ''}`;
+      const goal = `${request.confirmed_plan?.goal ?? request.query}\n${step?.description ?? ''}`;
       const selected = selectTaskEvidence(full, goal, this.config.contextTokenBudget, this.config.contextPerCitationTokens,
         (text, query, tokens) => compressor.extractRelevant(text, query, tokens),
-        (text) => this.tokenizer.encode(text).length);
+        (text) => this.tokenizer.encode(text).length,
+        { handoffs: Object.values(handoffs), stage: !step ? 'synthesis' : step.capability === 'search' ? 'search' : 'read' });
       dependencyEvidence = selected.map(({ citation: { source_content: _source, ...citation }, content }) => ({ citation, content }));
       dependencyCatalog = evidenceReferences(full);
       const before = this.tokenizer.encode(JSON.stringify(deliveredEvidence)).length;
@@ -463,7 +464,12 @@ export class AgentRuntimeService {
         span.finish();
         environment.emit('context_compacted', { before_tokens: before, after_tokens: after, citation_ids, kind: 'dependencies' });
       }
-      for (const id of Object.keys(results)) results[id] = compressor.extractRelevant(results[id]!, goal, this.config.contextPerCitationTokens);
+      // Structured handoffs remain intact even when the optional prose no longer fits.
+      let spare = this.config.contextTokenBudget - selected.reduce((sum, item) => sum + compressor.count(item.content), 0);
+      for (const id of Object.keys(results)) {
+        results[id] = compressor.extractRelevant(results[id]!, goal, Math.min(Math.max(0, spare), this.config.contextPerCitationTokens));
+        spare -= compressor.count(results[id]!);
+      }
     }
     const base = { ...input.base };
     if (step) {
@@ -730,7 +736,7 @@ export class AgentRuntimeService {
       let researchSearchAttempt = false;
       enqueue("tool_start", {
         call_id: auditId,
-        name,
+        name: schema ? name : 'unknown',
         step_id: step?.id,
       });
       await auditTool(

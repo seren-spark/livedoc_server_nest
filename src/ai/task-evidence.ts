@@ -1,4 +1,5 @@
 import type { AgentCitation } from './document-agent.types.js';
+import type { WorkerHandoff } from './agent-handoff.js';
 import { tokenizeKeyword } from '../retrieval/text-utils.js';
 
 export interface TaskEvidence {
@@ -82,20 +83,45 @@ export function selectTaskEvidence(
   evidence: TaskEvidence[], goal: string, budget: number, perSourceBudget: number,
   extract: (content: string, goal: string, budget: number) => string,
   count: (content: string) => number,
+  context?: { handoffs: WorkerHandoff[]; stage: 'search' | 'read' | 'synthesis' },
 ): TaskEvidence[] {
-  const terms = new Set(tokenizeKeyword(goal));
+  const conflicts = new Set<string>();
+  const hints = new Map<string, string[]>();
+  const gaps: string[] = [];
+  for (const handoff of context?.handoffs ?? []) {
+    gaps.push(...handoff.missing);
+    for (const fact of [...handoff.conflicts, ...handoff.findings]) {
+      for (const id of fact.evidence_ids) {
+        if ('description' in fact) conflicts.add(id);
+        const values = hints.get(id) ?? [];
+        values.push('description' in fact ? fact.description : fact.statement);
+        hints.set(id, values);
+      }
+    }
+  }
+  const focus = context?.stage === 'search' ? [goal, ...gaps].join('\n') : goal;
+  const terms = new Set(tokenizeKeyword(focus));
   const ranked = evidence.map((item, index) => {
+    const id = item.citation.id;
     const body = new Set(tokenizeKeyword(`${item.citation.title}\n${item.content.slice(0, 12000)}`));
-    return { item, index, score: [...terms].filter((term) => body.has(term)).length };
-  }).sort((a, b) => b.score - a.score || a.index - b.index);
+    const overlap = [...terms].filter((term) => body.has(term)).length;
+    const importance = hints.has(id) ? (context?.stage === 'synthesis' ? 3 : 1) : 0;
+    const cost = context ? Math.min(perSourceBudget, count(item.content.slice(0, perSourceBudget * 8))) : 0;
+    return { item, index, score: overlap + importance, conflict: Number(conflicts.has(id)), cost };
+  }).sort((a, b) => b.conflict - a.conflict || b.score - a.score || a.cost - b.cost || a.index - b.index);
   const selected: Array<{ item: TaskEvidence; index: number }> = [];
   let remaining = Math.max(0, budget);
-  for (const { item, index } of ranked) {
+  let pending = ranked.filter(row => row.conflict).length;
+  for (const { item, index, conflict } of ranked) {
     if (remaining <= 0) break;
-    const content = extract(item.content, goal, Math.min(perSourceBudget, remaining));
+    // Reserve space for both sides of a dispute, returning unused tokens to the pool.
+    const share = conflict ? Math.ceil(remaining / pending--) : remaining;
+    const query = [focus, ...(hints.get(item.citation.id) ?? [])].join('\n');
+    const limit = Math.min(perSourceBudget, share);
+    const content = extract(item.content, query, limit);
     if (!content) continue;
     const tokens = count(content);
-    if (tokens > remaining) throw new Error('证据预览超过分配预算');
+    if (tokens > limit) throw new Error('证据预览超过分配预算');
     remaining -= tokens;
     selected.push({ item: { citation: item.citation, content }, index });
   }

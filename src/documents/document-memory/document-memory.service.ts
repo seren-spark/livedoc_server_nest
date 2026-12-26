@@ -135,23 +135,21 @@ export class DocumentMemoryService {
     const profile = await this.get(docId);
     if (!profile || profile.status !== 'ready' || profile.source_document_version !== documentVersion) return '';
     const queryText = normalize(query);
-    const matchingGlossary = [...profile.glossary].sort((a, b) => {
-      const aMatch = queryText.includes(normalize(a.term)) ? 1 : 0;
-      const bMatch = queryText.includes(normalize(b.term)) ? 1 : 0;
-      return bMatch - aMatch || b.confidence - a.confidence;
+    const entry = (key: string, text: string, confidence: number, priority: number) => ({
+      text, confidence, priority: priority + (queryText.includes(normalize(key)) ? 4 : 0),
     });
     const sections = [
-      ...profile.global_settings.map((item) => `设定｜${item.key}：${item.value}`),
-      ...matchingGlossary.map((item) => `术语｜${item.term}：${item.definition}`),
-      ...profile.style_tags.map((item) => `风格｜${item.label}：${item.instruction}`),
-    ];
+      ...profile.global_settings.map(i => entry(i.key, `设定｜${i.key}：${i.value}`, i.confidence, 2)),
+      ...profile.glossary.map(i => entry(i.term, `术语｜${i.term}：${i.definition}`, i.confidence, 1)),
+      ...profile.style_tags.map(i => entry(i.label, `风格｜${i.label}：${i.instruction}`, i.confidence, 0)),
+    ].sort((a, b) => b.priority - a.priority || b.confidence - a.confidence);
     const result: string[] = [];
-    let used = 0;
-    for (const section of sections) {
-      const count = this.tokenizer.encode(section).length;
-      if (used + count > this.config.documentMemoryTokenBudget) continue;
-      result.push(section);
-      used += count;
+    let remaining = this.config.documentMemoryTokenBudget;
+    for (const { text } of sections) {
+      const cost = this.tokenizer.encode(result.length ? '\n' + text : text).length;
+      if (cost > remaining) continue;
+      result.push(text);
+      remaining -= cost;
     }
     return result.join('\n');
   }

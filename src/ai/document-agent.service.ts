@@ -805,6 +805,7 @@ export class DocumentAgentService {
         context,
         agentMemoryDocumentId(identity),
         Math.max(0, this.config.shortMemoryTokenBudget - constraintTokens - preferenceTokens),
+        request.query,
       ),
       document_memory: docId
         ? await this.documentMemory.promptText(

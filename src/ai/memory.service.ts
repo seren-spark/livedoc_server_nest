@@ -1,3 +1,4 @@
+import { tokenizeKeyword } from '../retrieval/text-utils.js';
 import { ConversationConstraintsService } from './conversation-constraints.service.js';
 import { Injectable } from "@nestjs/common";
 import { randomUUID, createHash } from "node:crypto";
@@ -82,6 +83,7 @@ export class ConversationMemoryService {
     context: AccessContext,
     docId?: string,
     tokenBudget = this.config.shortMemoryTokenBudget,
+    query = '',
   ): Promise<string> {
     if (!conversationId) return "";
     let turns: ConversationTurn[] = [];
@@ -95,7 +97,7 @@ export class ConversationMemoryService {
     } else
       turns = this.turns.get(memoryKey(conversationId, context, docId)) ?? [];
     if (!turns.length) return docId?.startsWith('agent:') ? '' : this.legacyRecentText(conversationId, context, tokenBudget);
-    return this.fitCompleteTurns(turns, tokenBudget);
+    return this.fitCompleteTurns(turns, tokenBudget, query);
   }
 
   async deleteDocument(docId: string): Promise<void> {
@@ -140,17 +142,21 @@ export class ConversationMemoryService {
     );
   }
 
-  private fitCompleteTurns(turns: ConversationTurn[], tokenBudget: number): string {
-    const selected: string[] = [];
-    let used = 0;
-    for (const turn of [...turns].reverse()) {
+  private fitCompleteTurns(turns: ConversationTurn[], tokenBudget: number, query: string): string {
+    const terms = new Set(tokenizeKeyword(query));
+    const ranked = turns.map((turn, index) => {
       const text = `user: ${turn.user_content}\nassistant: ${turn.assistant_content}`;
-      const count = this.tokenizer.encode(text).length;
-      if (used + count > tokenBudget) continue;
-      selected.unshift(text);
-      used += count;
+      const words = new Set(tokenizeKeyword(turn.user_content));
+      const score = index === turns.length - 1 ? Infinity : [...terms].filter(term => words.has(term)).length;
+      return { text, index, score };
+    }).sort((a, b) => b.score - a.score || b.index - a.index);
+    const selected: typeof ranked = [];
+    for (const item of ranked) {
+      const next = [...selected, item].sort((a, b) => a.index - b.index);
+      if (this.tokenizer.encode(next.map(row => row.text).join('\n')).length <= tokenBudget)
+        selected.push(item);
     }
-    return selected.join("\n");
+    return selected.sort((a, b) => a.index - b.index).map(row => row.text).join('\n');
   }
 
   private async legacyRecentText(

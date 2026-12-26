@@ -9,7 +9,7 @@ import type { DocumentAgentDto } from '../document-agent.dto.js';
 import type { ExecutionPlan } from '../document-agent.types.js';
 import { type WorkerEnvironment, type WorkerOutput } from '../agent-runtime.types.js';
 import type { AgentRunRepository, GraphRun } from './agent-run.repository.js';
-import { AgentExecutionError, startAgentSpan } from '../agent-execution.js';
+import { agentFailure, AgentExecutionError, startAgentSpan } from '../agent-execution.js';
 import type { AuthService } from '../../auth/auth.service.js';
 import type { EvidenceVerificationService } from '../evidence-verification.service.js';
 import { activeStepOutputs } from '../step-versions.js';
@@ -287,11 +287,24 @@ export async function createGraphRuntime(
       env.research_brief = supplement ? focusResearchBrief(brief, supplement.question_ids) : brief;
     }
     env.knowledge_snapshot = b.knowledge_snapshot;
-    const value = await runtime.runWorker({
+    const started = Date.now();
+    const node = {
+      node_id: step ? 'step:' + step.id : 'primary',
+      capability: step?.capability ?? 'primary',
+      depends_on: (step?.depends_on ?? Object.keys(dependencies)).map(key => 'step:' + key),
+    };
+    const tools = new Set<string>();
+    emit('worker_progress', { ...node, status: 'running', at_ms: started });
+    const execute = () => runtime.runWorker({
       task_id: step?.id ?? 'primary',
       role: step?.capability === 'read' ? 'reader' : step?.capability === 'search' ? 'researcher' : 'primary',
       environment: {
         ...env,
+        emit(event, data) {
+          if (event === 'tool_start' && typeof data.name === 'string')
+            tools.add(data.name.startsWith('mcp__') ? 'mcp' : data.name);
+          env.emit(event, data);
+        },
         execution_limit: executionLimit,
         step_turn_limit: stepTurnLimit,
       },
@@ -308,7 +321,19 @@ export async function createGraphRuntime(
         ? Object.fromEntries(step.depends_on.map((key) => [key, dependencies[key]!]))
         : dependencies,
     });
-    return value;
+    try {
+      const output = await execute();
+      const { prompt_tokens, completion_tokens, tool_calls, model_requests } = output.usage;
+      emit('worker_progress', { ...node, status: output.result.kind === 'clarification' ? 'waiting' : 'done',
+        duration_ms: Date.now() - started, tools: [...tools], prompt_tokens, completion_tokens, tool_calls,
+        model_requests, evidence_count: output.evidence.length, searches: output.research_progress?.searches,
+        compactions: output.context_events?.filter(event => event.kind === 'compaction').length });
+      return output;
+    } catch (error) {
+      emit('worker_progress', { ...node, status: 'failed', duration_ms: Date.now() - started,
+        tools: [...tools], code: agentFailure(error).code });
+      throw error;
+    }
   };
   return {
     ...services,

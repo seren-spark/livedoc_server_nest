@@ -57,6 +57,13 @@ function document(version = 1): DocumentRecord {
 }
 
 describe('ConversationMemoryService', () => {
+  test('keeps the latest exchange and recalls a relevant earlier question in order', async () => {
+    const memory = new ConversationMemoryService(memoryConfig(), inMemoryDatabase());
+    for (const topic of ['rollback', 'lunch', 'latest'])
+      await memory.addTurn('topics', topic, 'ok', alice, 'doc-1');
+    const text = await memory.recentText('topics', alice, 'doc-1', 19, 'rollback');
+    expect(text).toBe('user: rollback\nassistant: ok\nuser: latest\nassistant: ok');
+  });
   test('keeps six complete turns and isolates by user, space, and document', async () => {
     const memory = new ConversationMemoryService(memoryConfig(), inMemoryDatabase());
     for (let index = 1; index <= 7; index += 1) {
@@ -110,6 +117,8 @@ describe('DocumentMemoryService', () => {
       },
     });
     expect(extracted.glossary.map((item) => item.term)).toEqual(['双层记忆']);
+    expect(await service.promptText('doc-1', 1, '双层记忆是什么')).toMatch(/^术语｜双层记忆/);
+    expect(await service.promptText('doc-1', 1, '技术说明怎么写')).toMatch(/^风格｜技术说明/);
 
     const refreshed = await service.applyExtraction({
       document: document(2),

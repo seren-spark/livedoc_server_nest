@@ -103,6 +103,7 @@ npm run eval:research-writing -- --research-recovery-v2 --out evals/results/rese
 | [上下文分配与记忆召回](agent-context-memory.md) | 优先保留分歧证据，按任务阶段分配预览预算，召回相关问答和文档记忆 |
 | [执行依赖图与事件回放](agent-execution-replay.md) | 按事件查看步骤依赖、执行次数、Worker 用量与章节复用 |
 | [跨任务证据复用](research-evidence-reuse.md) | 研究任务合并相同召回，按权限和版本复用已核验的向量候选 |
+| [新增反例与历史结论复核](research-source-updates.md#新增反例与历史结论复核) | 识别已引用资料中的新限制，按报告开启私有资料反向检索，命中后复核并由用户确认 |
 | [细粒度证据依赖图](research-source-updates.md#细粒度证据依赖图) | 从引用片段追踪到结论和依赖章节，更新时重新定位并复核 |
 | [研究任务并发与增量生成](research-incremental-execution.md) | 新建任务按依赖复用章节，并行核验，研究明细按请求合并查询与校验 |
 | [技术方案选型的初稿反证审查](technical-comparison-demo.md#初稿反证审查) | 记录质疑处理结果和证据，研究进度与授权明细分离 |

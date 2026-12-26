@@ -24,6 +24,8 @@ import { fragmentIndex, type FragmentIndexes } from './evidence-fragments.js';
 import { applyReportGap, locateReportGap, reportGaps, type ReportGap } from './research-report-revision.js';
 import {
   claimImpact,
+  clearProbe,
+  withProbe,
   upstreamChanged,
   paragraphHash,
   originalTargets,
@@ -34,6 +36,7 @@ import {
 } from './research-report-tracking.js';
 
 interface SavedReport {
+  discovery?: string;
   brief: ResearchBrief;
   gaps: ReportGap[];
   tracking?: boolean;
@@ -244,11 +247,14 @@ export class ResearchReportRevisionService {
     const indexes: FragmentIndexes = new Map();
     const changed = new Set<string>();
     const inaccessible = new Set<string>();
+    const privateSources = new Map<string, string>();
     for (const row of rows) {
       if (!versions.has(row.source_id)) {
         try {
           const source = await this.documents.getAccessible(row.source_id, context);
           versions.set(row.source_id, source.document_version);
+          if (source.visibility === 'private' && source.owner_id === context.user_id && source.space_id === context.space_id)
+            privateSources.set(row.source_id, source.title);
           indexes.set(row.source_id, fragmentIndex(source));
         } catch (error) {
           if (!(error instanceof HttpException && [403, 404, 410].includes(error.getStatus()))) throw error;
@@ -262,12 +268,20 @@ export class ResearchReportRevisionService {
     const targets = new Map(rows.map((row) => [row.target_id, row]));
     const updates = [];
     for (const [targetId, row] of targets) {
-      const target = json<ReportTarget>(row.payload);
+      const target = withProbe(json<ReportTarget>(row.payload));
       const { gap } = target;
+      if (target.probe && !privateSources.has(target.probe)) inaccessible.add(targetId);
+      const impact = !inaccessible.has(targetId) && target.claims?.length
+        ? claimImpact(target, versions, indexes) : undefined;
+      const hit = target.probe && impact ? impact.challenges.get(target.probe) : undefined;
       const info = { target_id: targetId, section: gap.section, question: gap.question,
+        ...(target.probe ? { possible_exception: true,
+          ...(!row.lease_id && ['failed','review'].includes(row.state) ? { ignore_token: contentHash([target.scan_cursor, versions.get(target.probe)]) } : {}),
+          ...(hit ? { exception_title: privateSources.get(target.probe),
+            exception_quote: indexes.get(target.probe)!.content.slice(hit.start, hit.end) } : {}) } : {}),
         ...(!inaccessible.has(targetId) && target.claims?.length ? {
           claim_count: target.claims.length, affected_count: upstreamChanged(target, versions, indexes)
-            ? target.claims.length : claimImpact(target, versions, indexes).affected.length,
+            ? target.claims.length : impact!.affected.length,
         } : {}) };
       if (inaccessible.has(targetId)) {
         updates.push({ ...info, state: 'unavailable' });
@@ -297,6 +311,45 @@ export class ResearchReportRevisionService {
     return { tracked: targets.size, updates };
   }
 
+  async discovery(id: string, enabled: boolean, context: AccessContext) {
+    if (enabled && !this.config.reportWatchSeconds) throw new ConflictException('后台检查已关闭');
+    await this.db.transaction(async manager => {
+      await this.document(id, context, manager);
+      const [row] = await manager.query('SELECT payload FROM research_reports WHERE doc_id=? FOR UPDATE', [id]);
+      if (!row) throw new NotFoundException('研究报告不存在');
+      if (!!json<SavedReport>(row.payload).discovery === enabled) return;
+      if (enabled) {
+        await manager.query(`UPDATE research_reports SET payload=JSON_SET(payload,'$.discovery',
+          DATE_FORMAT(UTC_TIMESTAMP(6),'%Y%m%d%H%i%s%f')) WHERE doc_id=?`, [id]);
+      } else {
+        await manager.query("UPDATE research_reports SET payload=JSON_REMOVE(payload,'$.discovery') WHERE doc_id=?", [id]);
+        const rows = await manager.query(`SELECT target_id,payload FROM research_report_targets
+          WHERE doc_id=? AND JSON_EXTRACT(payload,'$.probe') IS NOT NULL FOR UPDATE`, [id]);
+        for (const target of rows) {
+          await clearProbe(manager, target.target_id, json<ReportTarget>(target.payload).probe!);
+          await manager.query(`UPDATE research_report_targets SET lease_id=NULL,revision_id=NULL,
+            state='current',next_check=UTC_TIMESTAMP(6) WHERE target_id=?`, [target.target_id]);
+        }
+      }
+    });
+  }
+
+  async ignore(id: string, targetId: string, token: string, context: AccessContext) {
+    await this.document(id, context);
+    await this.db.transaction(async manager => {
+      const [row] = await manager.query(`SELECT payload FROM research_report_targets
+        WHERE target_id=? AND doc_id=? AND lease_id IS NULL AND state IN ('review','failed') FOR UPDATE`, [targetId, id]);
+      const target = row && json<ReportTarget>(row.payload);
+      if (!target?.probe) throw new ConflictException('检查状态已变化，请刷新');
+      const [source] = await manager.query(`SELECT checked_version FROM research_report_sources
+        WHERE target_id=? AND source_id=? FOR UPDATE`, [targetId, target.probe]);
+      if (!source || token !== contentHash([target.scan_cursor, source.checked_version]))
+        throw new ConflictException('资料版本已变化，请刷新');
+      await clearProbe(manager, targetId, target.probe);
+      await manager.query("UPDATE research_report_targets SET state='current',next_check=UTC_TIMESTAMP(6) WHERE target_id=?", [targetId]);
+    });
+  }
+
   async retry(id: string, targetId: string, context: AccessContext) {
     await this.document(id, context);
     if (!this.config.reportWatchSeconds) throw new ConflictException('后台检查已关闭');
@@ -311,10 +364,14 @@ export class ResearchReportRevisionService {
 
   async dismiss(id: string, revisionId: string, context: AccessContext) {
     await this.document(id, context);
-    await this.db.query(
-      "UPDATE research_report_targets SET state='current',revision_id=NULL WHERE doc_id=? AND revision_id=? AND state='ready'",
-      [id, revisionId],
-    );
+    await this.db.transaction(async manager => {
+      const [row] = await manager.query(`SELECT target_id,payload FROM research_report_targets
+        WHERE doc_id=? AND revision_id=? AND state='ready' FOR UPDATE`, [id, revisionId]);
+      if (!row) return;
+      const probe = json<ReportTarget>(row.payload).probe;
+      if (probe) await clearProbe(manager, row.target_id, probe);
+      await manager.query("UPDATE research_report_targets SET state='current',revision_id=NULL,lease_id=NULL,next_check=UTC_TIMESTAMP(6) WHERE target_id=?", [row.target_id]);
+    });
   }
 
   async get(id: string, context: AccessContext) {
@@ -330,6 +387,8 @@ export class ResearchReportRevisionService {
     return {
       document_version: document.document_version,
       ...tracking,
+      discovery_enabled: !!report.discovery,
+      watch_enabled: !!this.config.reportWatchSeconds,
       gaps: report.gaps.map((gap) => {
         const { anchor: _anchor, heading: _heading, ...visible } = gap;
         const available = Boolean(locateReportGap(document, gap));
@@ -374,6 +433,8 @@ export class ResearchReportRevisionService {
     const document = await this.document(id, context);
     const report = await this.saved(id);
     if (!report || document.document_version !== version) throw new ConflictException('报告已变化');
+    if (target.probe && !report.discovery) throw new ConflictException('反例检索已关闭');
+    if (target.sources.length > 3) throw new UnprocessableEntityException('核验资料超过三份，请人工复核');
     let dependencyChanged = false;
     if (target.upstream?.length) {
       const indexes: FragmentIndexes = new Map();
@@ -435,6 +496,9 @@ export class ResearchReportRevisionService {
     try {
       const signal = AbortSignal.timeout(this.config.agentTimeoutSeconds * 1000);
       const sources = await Promise.all(sourceIds.map((sourceId) => this.documents.getAccessible(sourceId, context)));
+      if (watch?.target.probe && sources.some(s => s.doc_id === watch.target.probe &&
+        (s.owner_id !== context.user_id || s.space_id !== context.space_id || s.visibility !== 'private')))
+        throw new UnprocessableEntityException('新增资料已超出授权范围');
       if (watch && sources.some((s) => watch.versions.get(s.doc_id) !== s.document_version))
         throw new ConflictException('来源已变化');
       const changes = watch?.target.sources.flatMap((ref, i) => {
@@ -517,12 +581,14 @@ export class ResearchReportRevisionService {
       if (revision.citations.some(c => sources.get(c.doc_id!)?.document_version !== c.version) ||
         revision.upstream?.some(s => sources.get(s.id)?.document_version !== s.version))
         throw new ConflictException('新增资料版本已变化，请重新核验');
+      let cursor: string | undefined;
       if (revision.target_id) {
         const [pending] = await manager.query(
-          "SELECT target_id FROM research_report_targets WHERE doc_id=? AND target_id=? AND state='ready' AND revision_id=? FOR UPDATE",
+          "SELECT target_id,payload FROM research_report_targets WHERE doc_id=? AND target_id=? AND state='ready' AND revision_id=? FOR UPDATE",
           [id, revision.target_id, revisionId],
         );
         if (!pending) throw new ConflictException('这份修订已失效，请重新检查');
+        cursor = json<ReportTarget>(pending.payload)?.scan_cursor;
       }
       const target = locateReportGap(document, revision.gap);
       if (!target) throw new ConflictException('缺口段落已经变化');
@@ -536,6 +602,7 @@ export class ResearchReportRevisionService {
         manager,
       );
       const accepted = adoptedTarget(id, revision);
+      if (accepted && cursor) accepted.scan_cursor = cursor;
       if (accepted && revision.upstream) accepted.upstream = revision.upstream;
       if (accepted) await trackParagraph(manager, updated, accepted, revision.target_id);
       await manager.query('UPDATE research_report_revisions SET adopted_version=? WHERE revision_id=?', [

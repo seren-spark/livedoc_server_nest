@@ -35,6 +35,7 @@ function harness(owners = ['alice']) {
   const finishes: any[][] = [], checked: any[][] = [], published: string[] = [];
   let sourceVersion = 2, reportVersion = 1, checkedVersion = 1, attempts = 0;
   const query = jest.fn<any>(async (sql: string, args: any[]) => {
+    if (sql.startsWith('SELECT r.doc_id,k.doc_id')) return [];
     if (sql.includes('SKIP LOCKED')) return rows.slice(0, args[0]);
     if (sql.includes('SET lease_id=?')) leases.set(args[2], args[0]);
     if (sql.startsWith('SELECT t.payload')) {

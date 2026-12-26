@@ -66,7 +66,7 @@ export function fragmentIndex(doc: SourceDocument) {
     return { doc_id: doc.doc_id, version: doc.document_version, start, end, hash: contentHash(text),
       context: digest, relative: start - ranges()[i]!.start, citation: c.id };
   }
-  return { bind, locate };
+  return { bind, locate, content: doc.content };
 }
 export type FragmentIndexes = Map<string, ReturnType<typeof fragmentIndex>>;
 export function indexSources(docs: SourceDocument[]): FragmentIndexes {

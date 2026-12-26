@@ -4,7 +4,8 @@ import { AuthService } from '../auth/auth.service.js';
 import { AppConfig } from '../config/app-config.js';
 import { DatabaseService } from '../database/database.service.js';
 import { ResearchReportRevisionService } from './research-report-revision.service.js';
-import { parsePayload, type ReportTarget } from './research-report-tracking.js';
+import { clearProbe, parsePayload, withProbe, type ReportTarget } from './research-report-tracking.js';
+import { discoverCounterevidence } from './report-discovery.js';
 
 interface Task {
   target_id: string;
@@ -46,7 +47,7 @@ export class ResearchReportWatchService implements OnApplicationBootstrap, OnMod
     if (this.closed) return;
     this.timer = setTimeout(() => {
       const base = this.config.reportWatchSeconds;
-      this.running = this.checkNext().then(count => {
+      this.running = this.poll().then(count => {
         this.schedule(count ? 0 : Math.min(4 * base, Math.max(base, seconds * 2)));
       }, () => {
         this.logger.warn('研究报告变更检查失败，将在后续轮询重试');
@@ -60,6 +61,15 @@ export class ResearchReportWatchService implements OnApplicationBootstrap, OnMod
     this.closed = true;
     clearTimeout(this.timer);
     await this.running;
+  }
+
+  private async poll() {
+    const found = await this.db.transaction(discoverCounterevidence).catch(() => {
+      this.logger.warn('新增反例检索失败，将在后续轮询重试');
+      return false;
+    });
+    const count = await this.checkNext();
+    return count || found;
   }
 
   async checkNext() {
@@ -116,7 +126,7 @@ export class ResearchReportWatchService implements OnApplicationBootstrap, OnMod
          WHERE s.target_id=?`, [task.target_id]);
       await manager.query('UPDATE research_report_targets SET next_check=TIMESTAMPADD(SECOND,?,UTC_TIMESTAMP(6)) WHERE target_id=?',
         [this.config.agentTimeoutSeconds + 30, task.target_id]);
-      const target = parsePayload<ReportTarget>(row.payload);
+      const target = withProbe(parsePayload<ReportTarget>(row.payload));
       const changed = row.report_version !== row.document_version || sources.some(s => Number(s.version) !== s.checked_version);
       return { target, version: Number(row.document_version), attempts: changed ? 0 : target.watch_attempts ?? 0,
         versions: new Map(sources.map(s => [s.source_id, Number(s.version)])) };
@@ -153,6 +163,7 @@ export class ResearchReportWatchService implements OnApplicationBootstrap, OnMod
       );
       if (!result.affectedRows || stale) return;
       await draft?.persist(manager);
+      if (target.probe && outcome.state === 'current') await clearProbe(manager, task.target_id, target.probe);
       for (const [source, checked] of versions) {
         await manager.query('UPDATE research_report_sources SET checked_version=? WHERE target_id=? AND source_id=?',
           [checked, task.target_id, source]);

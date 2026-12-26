@@ -8,8 +8,10 @@ import type { ResearchBrief, ResearchReview } from './research-writing.js';
 
 import type { VerificationClaim } from './evidence-verification.service.js';
 import type { EvidenceFragment, FragmentIndexes } from './evidence-fragments.js';
+import { reverseMatch, type CounterHit } from './report-counterevidence.js';
 
 export interface TrackedClaim {
+  known_limits?: string[];
   id: string;
   text: string;
   sourceIds: string[];
@@ -20,7 +22,7 @@ export interface TrackedClaim {
 export function verifiedDependencies(markdown: string, claims: VerificationClaim[], citations: AgentCitation[],
   start = 0, end = markdown.length, indexes?: FragmentIndexes): TrackedClaim[] {
   const refs = new Map(citations.map(c => [c.id, c]));
-  return claims.slice().sort((a, b) => a.location.start - b.location.start).flatMap(claim => {
+  const tracked: TrackedClaim[] = claims.slice().sort((a, b) => a.location.start - b.location.start).flatMap(claim => {
     const loc = claim.location;
     if (claim.status !== 'supported' || loc.field !== 'markdown' || loc.start < start || loc.end > end ||
         loc.end <= loc.start || markdown.slice(loc.start, loc.end) !== claim.text) return [];
@@ -33,6 +35,11 @@ export function verifiedDependencies(markdown: string, claims: VerificationClaim
     return text ? [{ id: claim.id, text, sourceIds: [...new Set(links.map(c => c!.doc_id!))],
       ...(fragments.length === links.length ? { fragments } : {}) }] : [];
   });
+  for (const [id, index] of indexes ?? []) {
+    for (const [claim, hits] of reverseMatch(tracked.filter(c => c.sourceIds.includes(id)), index.content))
+      claim.known_limits = [...(claim.known_limits ?? []), ...hits.map(h => h.hash)];
+  }
+  return tracked;
 }
 
 export function claimImpact(target: ReportTarget, versions: Map<string, number>, indexes?: FragmentIndexes) {
@@ -40,11 +47,23 @@ export function claimImpact(target: ReportTarget, versions: Map<string, number>,
   const indirect = indexes && upstreamChanged(target, versions, indexes);
   const affected: TrackedClaim[] = [], preserved: TrackedClaim[] = [];
   const relocated: EvidenceFragment[] = [];
+  const challenges = new Map<string, CounterHit>();
+  const challenged = new Set<TrackedClaim>();
+  for (const id of changed) {
+    const index = indexes?.get(id);
+    if (!index) continue;
+    for (const [claim, hits] of reverseMatch(target.claims ?? [], index.content)) {
+      const hit = hits.find(h => id === target.probe || !claim.known_limits?.includes(h.hash));
+      if (!hit) continue;
+      challenged.add(claim);
+      if ((challenges.get(id)?.score ?? -1) < hit.score) challenges.set(id, hit);
+    }
+  }
   for (const claim of target.claims ?? []) {
     const dirty = claim.sourceIds.filter(id => changed.has(id));
     const anchors = claim.fragments?.filter(f => dirty.includes(f.doc_id)) ?? [];
     const matches = anchors.flatMap(f => indexes?.get(f.doc_id)?.locate(f) ?? []);
-    if (indirect || dirty.some(id => !anchors.some(f => f.doc_id === id)) || matches.length !== anchors.length)
+    if (indirect || challenged.has(claim) || dirty.some(id => !anchors.some(f => f.doc_id === id)) || matches.length !== anchors.length)
       affected.push(claim);
     else {
       preserved.push(claim);
@@ -53,7 +72,7 @@ export function claimImpact(target: ReportTarget, versions: Map<string, number>,
   }
   const unchanged = !indirect && !!target.complete_edges && !!changed.size && !affected.length &&
     [...changed].every(id => relocated.some(f => f.doc_id === id));
-  return { affected, preserved, relocated, unchanged };
+  return { affected, preserved, relocated, unchanged, challenges };
 }
 
 // Unaffected statements must survive in order. Refuse ambiguous edits instead of guessing.
@@ -76,6 +95,8 @@ export function preservesClaims(answer: string, preserved: TrackedClaim[], verif
 }
 
 export interface ReportTarget {
+  probe?: string;
+  scan_cursor?: string;
   complete_edges?: boolean;
   upstream?: { id: string; version: number; fragments?: EvidenceFragment[] }[];
   watch_attempts?: number;
@@ -239,3 +260,13 @@ export async function trackParagraph(
 }
 
 export const parsePayload = <T>(value: T | string): T => (typeof value === 'string' ? (JSON.parse(value) as T) : value);
+
+// A possible counterexample is temporary. Only adoption turns it into a cited dependency.
+export function withProbe(target: ReportTarget): ReportTarget {
+  return target.probe ? { ...target, sources: [...target.sources, { id: target.probe, version: 0 }] } : target;
+}
+
+export async function clearProbe(manager: EntityManager, targetId: string, source: string) {
+  await manager.query('DELETE FROM research_report_sources WHERE target_id=? AND source_id=?', [targetId, source]);
+  await manager.query("UPDATE research_report_targets SET payload=JSON_REMOVE(payload,'$.probe') WHERE target_id=?", [targetId]);
+}

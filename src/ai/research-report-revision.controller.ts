@@ -4,6 +4,7 @@ import {
   ArrayMinSize,
   ArrayUnique,
   IsArray,
+  IsBoolean,
   IsInt,
   IsNotEmpty,
   IsString,
@@ -16,6 +17,12 @@ import { ResearchReportRevisionService } from './research-report-revision.servic
 
 class RegisterResearchReportDto {
   @IsString() @IsNotEmpty() @MaxLength(64) run_id!: string;
+}
+class DiscoveryDto {
+  @IsBoolean() enabled!: boolean;
+}
+class IgnoreProbeDto {
+  @IsString() @IsNotEmpty() @MaxLength(160) cursor!: string;
 }
 class ProposeResearchRevisionDto {
   @IsString() @IsNotEmpty() @MaxLength(160) question_id!: string;
@@ -43,6 +50,19 @@ export class ResearchReportRevisionController {
   @Get()
   get(@Param('id') id: string, @CurrentAccess() context: AccessContext) {
     return this.service.get(id, context);
+  }
+
+  @Put('discovery')
+  @HttpCode(204)
+  discovery(@Param('id') id: string, @Body() input: DiscoveryDto, @CurrentAccess() context: AccessContext) {
+    return this.service.discovery(id, input.enabled, context);
+  }
+
+  @Post('targets/:targetId/ignore')
+  @HttpCode(204)
+  ignore(@Param('id') id: string, @Param('targetId') targetId: string,
+    @Body() input: IgnoreProbeDto, @CurrentAccess() context: AccessContext) {
+    return this.service.ignore(id, targetId, input.cursor, context);
   }
 
   @Post('targets/:targetId/retry')

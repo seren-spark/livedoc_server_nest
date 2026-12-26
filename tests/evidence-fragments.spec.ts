@@ -4,9 +4,12 @@ import { trackParagraph } from '../src/ai/research-report-tracking.js';
 import { indexSources } from '../src/ai/evidence-fragments.js';
 import { claimImpact, originalTargets, upstreamChanged } from '../src/ai/research-report-tracking.js';
 import { ResearchReportWriterService } from '../src/ai/research-report-writer.service.js';
+import { discoverCounterevidence } from '../src/ai/report-discovery.js';
+import { withProbe } from '../src/ai/research-report-tracking.js';
 
 const source = (content: string, version = 1) => ({ doc_id: 'doc', document_version: version, title: '政策', content });
 const original = '## 发布\n\n回滚窗口为48小时。\n\n负责人陈青。';
+const exception = '涉及数据库结构变更的版本禁止回滚。';
 const refs = ['回滚窗口为48小时。', '负责人陈青。'].map((text, i) => ({
   id: 'e' + i, kind: 'document' as const, doc_id: 'doc', version: 1, source_content: text, title: '政策',
 }));
@@ -27,6 +30,49 @@ function targets(whole = false) {
   return originalTargets('report', markdown, { sections, questions } as any, { items } as any, citations,
     claims as any, indexSources([source(original)]));
 }
+
+test('a new exception outside an unchanged quote only reopens the matching claim', () => {
+  const target = targets()[0]!;
+  const changed = source(original + '\n\n## 附录\n\n' + exception, 2);
+  const impact = claimImpact(target, new Map([['doc', 2]]), indexSources([changed]));
+  expect(impact.unchanged).toBe(false);
+  expect(impact.affected.map(c => c.id)).toEqual(['c0']);
+  expect(impact.preserved.map(c => c.id)).toEqual(['c1']);
+  const hit = impact.challenges.get('doc')!;
+  expect(changed.content.slice(hit.start, hit.end)).toBe(exception);
+  target.claims![0]!.known_limits = [hit.hash];
+  expect(claimImpact(target, new Map([['doc', 2]]), indexSources([changed])).unchanged).toBe(true);
+});
+
+test('scan batches a report, advances unrelated paragraphs, and stores only a temporary source link', async () => {
+  const rows = targets().map((payload, i) => ({ payload, target_id: String(i), cursor_value: 'pos' }));
+  const query = jest.fn<(_sql: string, _params: string[]) => Promise<unknown>>().mockResolvedValueOnce([{ doc_id: 'report', source_id: 'new' }])
+    .mockResolvedValueOnce(rows).mockResolvedValueOnce([{ content: exception }]);
+  expect(await discoverCounterevidence({ query } as any)).toBe(true);
+  const inserts = query.mock.calls.filter(([sql]) => sql.startsWith('INSERT'));
+  expect(inserts.map(([,args]) => args)).toEqual([['0', 'new']]);
+  const updates = query.mock.calls.filter(([sql]) => sql.startsWith('UPDATE'));
+  expect(updates).toHaveLength(3);
+  expect(JSON.stringify(updates)).not.toContain(exception);
+  const target = withProbe(JSON.parse(updates[0]![1][0]!));
+  expect(target.sources.at(-1)).toEqual({ id: 'new', version: 0 });
+  expect(target.scan_cursor).toBe('pos');
+});
+
+test('forces a distant exception into the impact prompt and routes unresolved conflict to manual review', async () => {
+  const target = targets()[0]!;
+  const next = source(original + '\n\n' + '回滚窗口的原始说明。'.repeat(800) + '\n\n' + exception, 2);
+  const writer = new ResearchReportWriterService({
+    turn: async (_env: unknown, messages: { content: string }[]) => {
+      const prompt = JSON.parse(messages[1]!.content);
+      expect(prompt.possible_exceptions).toHaveLength(1);
+      expect(prompt.evidence.find((e: { id: string }) => e.id === prompt.possible_exceptions[0]).text).toContain(exception);
+      return { content: JSON.stringify({ status: 'uncertain', evidence_id: '', quote: '' }) };
+    },
+  } as any, { runtime: async () => ({}) } as any);
+  await expect(writer.write({ target, gap: target.gap, sources: [next], document: { doc_id: 'report' } } as any))
+    .rejects.toThrow('最新资料无法明确支持变更');
+});
 
 test('relocates a unique paragraph after an unrelated insertion and skips the writer without persisting source bodies', async () => {
   const target = targets()[0]!;
